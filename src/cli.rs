@@ -31,12 +31,30 @@ pub enum Verb {
     Task(TaskArgs),
     /// List tasks with their git signals
     Ls(LsArgs),
-    /// Open a shell, or run a command, in a task's worktree
-    Sh(ShArgs),
+    /// The task's preview URL, or every live preview
+    Url(NamesArgs),
+    /// Bring the task's stack up and watch it come up
+    Up(UpArgs),
+    /// Take the task's stack down (--destroy drops its volumes and route)
+    Down(DownArgs),
+    /// Restart the stack: the project's restart hook, else up again
+    Restart(NamesArgs),
+    /// Tail the task's logs: the project's logs hook, else log/*.log
+    Logs(RawArgs),
+    /// Run the project's test hook in the task
+    Test(RawArgs),
+    /// Open a shell, or run a command, in the task: its app container when it has one
+    Sh(RawArgs),
     /// Record a project's .dev/ directory as trusted to execute
     Trust(TrustArgs),
     /// Print completion candidates, or a shell completion script
     Complete(CompleteArgs),
+    /// The built-in preview router
+    #[command(hide = true)]
+    Router(RouterArgs),
+    /// The detached launch worker (started by `up`)
+    #[command(name = "_worker", hide = true)]
+    Worker(WorkerArgs),
 }
 
 #[derive(Args)]
@@ -56,6 +74,33 @@ pub struct TaskArgs {
 }
 
 #[derive(Args)]
+pub struct NamesArgs {
+    /// `<project> <task>`, `<task>`, `<project>`, or nothing for where you stand
+    #[arg(value_name = "NAME", num_args = 0..=2)]
+    pub names: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct UpArgs {
+    /// `<project> <task>`, `<task>`, `<project>`, or nothing for where you stand
+    #[arg(value_name = "NAME", num_args = 0..=2)]
+    pub names: Vec<String>,
+    /// Start the launch and return; `up` again reattaches to watch it
+    #[arg(long, short = 'd')]
+    pub detach: bool,
+}
+
+#[derive(Args)]
+pub struct DownArgs {
+    /// `<project> <task>`, `<task>`, `<project>`, or nothing for where you stand
+    #[arg(value_name = "NAME", num_args = 0..=2)]
+    pub names: Vec<String>,
+    /// Also drop the stack's volumes and its route record (never shared caches, never the worktree)
+    #[arg(long)]
+    pub destroy: bool,
+}
+
+#[derive(Args)]
 pub struct LsArgs {
     /// Narrow to one project
     pub project: Option<String>,
@@ -67,9 +112,11 @@ pub struct LsArgs {
     pub fetch: bool,
 }
 
+/// Verbs whose line is read raw: names stop at the first option, and
+/// everything after (past an optional `--`) belongs to the subcommand.
 #[derive(Args)]
-pub struct ShArgs {
-    /// `[<project>] [<task>] [-- <command>...]`; names stop at the first option
+pub struct RawArgs {
+    /// `[<project>] [<task>] [-- <args>...]`; names stop at the first option
     #[arg(value_name = "ARG", trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
     pub args: Vec<String>,
 }
@@ -96,6 +143,30 @@ pub struct CompleteArgs {
     pub shell: Option<String>,
 }
 
+#[derive(Args)]
+pub struct RouterArgs {
+    #[command(subcommand)]
+    pub action: RouterAction,
+}
+
+#[derive(Subcommand)]
+pub enum RouterAction {
+    /// Run the proxy in the foreground
+    Serve,
+    /// Stop the proxy started by `up`
+    Stop,
+    /// Is the proxy listening, and what does it route
+    Status,
+}
+
+#[derive(Args)]
+pub struct WorkerArgs {
+    pub project: String,
+    pub slug: String,
+    /// `up`
+    pub action: String,
+}
+
 pub fn run() -> Result<()> {
     let raw: Vec<String> = std::env::args().collect();
     let cli = Cli::parse();
@@ -104,27 +175,32 @@ pub fn run() -> Result<()> {
         root: paths.root.clone(),
         cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     };
+    // Raw verbs see their line as typed: clap would swallow the `--` that
+    // separates names from a command, and that separator is significant.
+    let rest = || raw.get(2..).map(|s| s.to_vec()).unwrap_or_default();
     match cli.verb {
         Verb::Init(args) => cmd::init::run(&paths, args),
         Verb::Task(args) => cmd::task::run(&paths, &ctx, args),
         Verb::Ls(args) => cmd::ls::run(&paths, args),
-        // `sh` sees its line raw: clap would swallow the `--` that separates
-        // names from a command, and that separator is significant.
-        Verb::Sh(_) => cmd::sh::run(
-            &ctx,
-            ShArgs {
-                args: raw[2..].to_vec(),
-            },
-        ),
+        Verb::Url(args) => cmd::url::run(&paths, &ctx, args),
+        Verb::Up(args) => cmd::up::run(&paths, &ctx, args),
+        Verb::Down(args) => cmd::down::run(&paths, &ctx, args),
+        Verb::Restart(args) => cmd::restart::run(&paths, &ctx, args),
+        Verb::Logs(_) => cmd::logs::run(&paths, &ctx, &rest()),
+        Verb::Test(_) => cmd::test::run(&paths, &ctx, &rest()),
+        Verb::Sh(_) => cmd::sh::run(&paths, &ctx, &rest()),
         Verb::Trust(args) => cmd::trust::run(&paths, &ctx, args),
         Verb::Complete(args) => cmd::complete::run(&paths, args),
+        Verb::Router(args) => cmd::router::run(&paths, args),
+        Verb::Worker(args) => cmd::worker::run(&paths, &ctx, args),
     }
 }
 
-/// Every verb name, from the one definition, for `complete verbs`.
+/// Every user-facing verb name, from the one definition, for `complete verbs`.
 pub fn verbs() -> Vec<String> {
     Cli::command()
         .get_subcommands()
+        .filter(|c| !c.is_hide_set())
         .map(|c| c.get_name().to_string())
         .collect()
 }
@@ -152,6 +228,11 @@ pub fn split_names(args: &[String]) -> (Vec<String>, Vec<String>) {
         rest.remove(0);
     }
     (names, rest)
+}
+
+/// `-h`/`--help` typed as the first raw argument.
+pub fn wants_help(args: &[String]) -> bool {
+    matches!(args.first().map(String::as_str), Some("-h" | "--help"))
 }
 
 #[cfg(test)]

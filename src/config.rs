@@ -1,10 +1,12 @@
-//! Where things live: the project root, the user config file and the state
-//! directory. Each has an environment override (`DEV_SRC`, `DEV_CONFIG`,
-//! `DEV_STATE`) because the integration tests build throwaway roots, and
-//! because a shared box may want them somewhere unusual.
+//! Where things live and what the user chose: the project root, the state
+//! directory, the runtime, the router, per-project secrets. Each path has an
+//! environment override (`DEV_SRC`, `DEV_CONFIG`, `DEV_STATE`, `DEV_STACKS`)
+//! because the integration tests build throwaway roots, and because a
+//! shared box may want them somewhere unusual.
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::ui::BIN;
@@ -13,15 +15,79 @@ use crate::ui::BIN;
 pub struct Paths {
     /// `<root>/<project>/` holds every project.
     pub root: PathBuf,
-    /// Tool-owned state: trust records now, route records and launch markers later.
+    /// Tool-owned state: trust records, route records, generated overrides, launch markers.
     pub state: PathBuf,
+    /// The directory the config file lives in (`file:` secrets are relative to it).
+    pub config_dir: PathBuf,
+    pub user: UserConfig,
 }
 
 /// `<config>/config.toml`. Unknown keys are ignored so a newer config keeps
 /// working with an older binary.
-#[derive(Debug, Default, Deserialize)]
-struct UserConfig {
-    root: Option<String>,
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct UserConfig {
+    pub root: Option<String>,
+    /// `auto` (default), `docker` or `podman`.
+    #[serde(default)]
+    pub runtime: String,
+    #[serde(default)]
+    pub router: RouterConfig,
+    #[serde(default)]
+    pub projects: BTreeMap<String, ProjectConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RouterConfig {
+    /// `builtin` (default) or `caddy`.
+    #[serde(default = "default_router")]
+    pub driver: String,
+    /// Preview hostnames are `<project>-<slug>.<zone>`.
+    #[serde(default = "default_zone")]
+    pub zone: String,
+    /// Where the built-in proxy listens.
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    /// Publish app ports on 127.0.0.1 only (the proxy is the way in).
+    #[serde(default = "default_true")]
+    pub loopback: bool,
+}
+
+impl Default for RouterConfig {
+    fn default() -> Self {
+        RouterConfig {
+            driver: default_router(),
+            zone: default_zone(),
+            listen: default_listen(),
+            port: default_port(),
+            loopback: true,
+        }
+    }
+}
+
+fn default_router() -> String {
+    "builtin".to_string()
+}
+fn default_zone() -> String {
+    "localhost".to_string()
+}
+fn default_listen() -> String {
+    "127.0.0.1".to_string()
+}
+fn default_port() -> u16 {
+    7070
+}
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct ProjectConfig {
+    /// Secret name -> source (`env:NAME` or `file:<name-or-path>`). Only
+    /// names listed here are ever read; the environment is never scanned.
+    #[serde(default)]
+    pub secrets: BTreeMap<String, String>,
 }
 
 pub fn load() -> Result<Paths> {
@@ -42,8 +108,8 @@ pub fn load() -> Result<Paths> {
     };
     let root = match std::env::var_os("DEV_SRC") {
         Some(p) => PathBuf::from(p),
-        None => match user.root {
-            Some(r) => expand_tilde(&r),
+        None => match &user.root {
+            Some(r) => expand_tilde(r),
             None => home().join("src"),
         },
     };
@@ -59,14 +125,46 @@ pub fn load() -> Result<Paths> {
                 .join("state"),
         },
     };
-    Ok(Paths { root, state })
+    let config_dir = config_file
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    Ok(Paths {
+        root,
+        state,
+        config_dir,
+        user,
+    })
+}
+
+impl Paths {
+    /// Route records live here; `DEV_STACKS` overrides.
+    pub fn stacks_dir(&self) -> PathBuf {
+        match std::env::var_os("DEV_STACKS") {
+            Some(p) => PathBuf::from(p),
+            None => self.state.join("stacks"),
+        }
+    }
+
+    /// Per-task state: generated override, launch marker.
+    pub fn task_dir(&self, project: &str, slug: &str) -> PathBuf {
+        self.state.join("tasks").join(format!("{project}--{slug}"))
+    }
+
+    pub fn zone_owned(&self) -> String {
+        std::env::var("DEV_ZONE").unwrap_or_else(|_| self.user.router.zone.clone())
+    }
+
+    pub fn project_config(&self, project: &str) -> ProjectConfig {
+        self.user.projects.get(project).cloned().unwrap_or_default()
+    }
 }
 
 fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn expand_tilde(s: &str) -> PathBuf {
+pub fn expand_tilde(s: &str) -> PathBuf {
     match s.strip_prefix("~/") {
         Some(rest) => home().join(rest),
         None if s == "~" => home(),

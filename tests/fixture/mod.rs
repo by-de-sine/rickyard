@@ -24,6 +24,10 @@ pub struct Fixture {
     /// Bare "remotes" and their working clones
     pub remotes: PathBuf,
     pub home: PathBuf,
+    /// The stub runtime's container state
+    pub runtime: PathBuf,
+    /// The built-in router's port for this fixture (free at construction)
+    pub router_port: u16,
     gitconfig: PathBuf,
 }
 
@@ -38,11 +42,20 @@ impl Fixture {
             bin: base.join("bin"),
             remotes: base.join("remotes"),
             home: base.join("home"),
+            runtime: base.join("runtime"),
+            router_port: free_port(),
             gitconfig: base.join("gitconfig"),
             tmp,
         };
-        for d in [&f.root, &f.state, &f.bin, &f.remotes, &f.home] {
+        for d in [&f.root, &f.state, &f.bin, &f.remotes, &f.home, &f.runtime] {
             std::fs::create_dir_all(d).unwrap();
+        }
+        f.write_config("");
+        std::fs::write(f.bin.join("docker"), include_str!("stub-docker.sh")).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(f.bin.join("docker"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
         }
         std::fs::write(
             &f.gitconfig,
@@ -69,7 +82,64 @@ impl Fixture {
             ("GIT_TERMINAL_PROMPT", "0".to_string()),
             ("SHELL", "/bin/sh".to_string()),
             ("LC_ALL", "C".to_string()),
+            ("STUB_RUNTIME_DIR", self.runtime.display().to_string()),
+            (
+                "DOCKER_HOST",
+                format!("unix://{}/docker.sock", self.tmp.path().display()),
+            ),
         ]
+    }
+
+    /// The user config: the fixture's router port, plus whatever the test adds.
+    pub fn write_config(&self, extra: &str) {
+        std::fs::write(
+            &self.config,
+            format!(
+                "[router]\nport = {}\nlisten = \"127.0.0.1\"\n{extra}",
+                self.router_port
+            ),
+        )
+        .unwrap();
+    }
+
+    /// The stub runtime's call log.
+    pub fn calls(&self) -> String {
+        std::fs::read_to_string(self.runtime.join("calls.log")).unwrap_or_default()
+    }
+
+    /// `init` a project whose remote already carries these files (path,
+    /// content, executable), so every task has them.
+    pub fn project_with(&self, name: &str, files: &[(&str, &str, bool)]) -> PathBuf {
+        let remote = self.make_remote(name, "main");
+        let work = self.remotes.join(format!("{name}-work"));
+        for (path, content, exec) in files {
+            let p = work.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, content).unwrap();
+            if *exec {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        self.git(&work, &["add", "."]);
+        self.git(&work, &["commit", "-q", "-m", "stack files"]);
+        self.git(&work, &["push", "-q", "origin", "main"]);
+        self.cmd()
+            .args(["init", remote.to_str().unwrap(), "--name", name])
+            .assert()
+            .success();
+        self.root.join(name)
+    }
+
+    /// A task, trusted.
+    pub fn trusted_task(&self, project: &str, slug: &str) -> PathBuf {
+        let dir = self.task(project, slug);
+        self.cmd().args(["trust", project, slug]).assert().success();
+        dir
+    }
+
+    pub fn read(&self, path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
     }
 
     /// The binary under test with the fixture's environment.
@@ -180,4 +250,128 @@ impl Fixture {
         }
         std::fs::write(path, content).unwrap();
     }
+}
+
+impl Drop for Fixture {
+    /// Nothing the fixture started outlives it: the router, and any launch
+    /// worker still running (a `hang` test).
+    fn drop(&mut self) {
+        let _ = self.cmd().args(["router", "stop"]).output();
+        if let Ok(rd) = std::fs::read_dir(&self.root) {
+            for project in rd.filter_map(|e| e.ok()) {
+                if let Ok(tasks) = std::fs::read_dir(project.path()) {
+                    for t in tasks.filter_map(|e| e.ok()) {
+                        let run = t.path().join("log/stack-up.run");
+                        if let Ok(text) = std::fs::read_to_string(run) {
+                            if !text.contains("done=") {
+                                if let Some(pid) = text.lines().find_map(|l| l.strip_prefix("pid="))
+                                {
+                                    let _ =
+                                        std::process::Command::new("kill").arg(pid.trim()).output();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A compose-driver manifest whose ports start at `base` (each test picks
+/// its own base, because tests share the machine's ports).
+pub fn compose_manifest(base: u16) -> String {
+    format!(
+        r#"[stack]
+compose = ["docker-compose.yml"]
+app = "app"
+volumes = ["shared_cache"]
+mounts = ["extra:/extra"]
+
+[ports]
+web = {{ from = {base}, step = 10, env = "WEB_PORT", preview = true, container = 3000 }}
+api = {{ from = {api}, step = 10, env = "API_PORT" }}
+
+[env]
+file = ".env"
+template = ".env.sample"
+set = {{ HOST = "http://{{host}}", NAME = "{{project}}-{{slug}}", API = "{{port.api}}" }}
+
+[hosts]
+mail = {{ port = "api", suffix = "-mail" }}
+
+[needs]
+env = ["WANTED_TOKEN"]
+
+[[provision]]
+run = "echo provisioned > provisioned.txt"
+
+[[provision]]
+run = "echo again >> provisioned.txt"
+when = {{ stale = ["package-lock.json", "node_modules/.package-lock.json"] }}
+lock = "shared-npm"
+
+[serve]
+run = "sh -c 'echo serving; sleep 30'"
+log = "log/serve.log"
+"#,
+        api = base + 1
+    )
+}
+
+/// The files a compose project ships: manifest, compose file, env template,
+/// a marker-writing hook at every augmenting point, a test hook.
+pub fn compose_files(base: u16) -> Vec<(String, String, bool)> {
+    let mut files = vec![
+        (".dev/stack.toml".to_string(), compose_manifest(base), false),
+        (
+            "docker-compose.yml".to_string(),
+            "services:\n  app:\n    image: stub\n".to_string(),
+            false,
+        ),
+        (
+            ".env.sample".to_string(),
+            "KEEP=1\nWEB_PORT=1\n".to_string(),
+            false,
+        ),
+        ("package-lock.json".to_string(), "{}\n".to_string(), false),
+    ];
+    for hook in [
+        "pre-up",
+        "post-provision",
+        "post-up",
+        "pre-down",
+        "post-down",
+    ] {
+        files.push((
+            format!(".dev/hooks/{hook}"),
+            format!(
+                "#!/bin/sh\necho \"==> hook {hook} for $1 ($DEV_PROJECT/$DEV_SLUG at $DEV_HOST web=$DEV_PORT_WEB)\"\n\
+                 echo \"$1 $DEV_HOST $DEV_PORT_WEB $2\" > hook-{hook}.txt\n"
+            ),
+            true,
+        ));
+    }
+    files.push((
+        ".dev/hooks/test".to_string(),
+        "#!/bin/sh\necho \"test hook for $1 with: $*\"\n[ \"$2\" = \"--fail\" ] && exit 3\nexit 0\n"
+            .to_string(),
+        true,
+    ));
+    files
+}
+
+pub fn as_refs(files: &[(String, String, bool)]) -> Vec<(&str, &str, bool)> {
+    files
+        .iter()
+        .map(|(p, c, x)| (p.as_str(), c.as_str(), *x))
+        .collect()
 }

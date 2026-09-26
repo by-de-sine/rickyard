@@ -1,0 +1,712 @@
+//! Slice 2: the stack engine against a stub runtime whose container state
+//! is a file: trust gate, compose lifecycle, ports, env, override, hooks,
+//! the detached launch and its watcher, container entry, routes, the
+//! built-in router, secrets, and the script driver.
+
+mod fixture;
+
+use fixture::{as_refs, compose_files, Fixture};
+use predicates::prelude::*;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::time::Duration;
+
+fn contains(s: &str) -> predicates::str::ContainsPredicate {
+    predicate::str::contains(s)
+}
+
+/// `GET path` at the fixture's router with a Host header; `(status, body)`.
+fn http_get(f: &Fixture, host: &str, path: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(("127.0.0.1", f.router_port)).expect("router listening");
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let status = out.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let body = out.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    (status, body)
+}
+
+/// A one-shot HTTP server on `port` answering 200 with `body`, `n` times.
+fn serve_once(port: u16, body: &'static str, n: usize) -> std::thread::JoinHandle<()> {
+    let listener = TcpListener::bind(("127.0.0.1", port)).expect("port free for the test server");
+    std::thread::spawn(move || {
+        for _ in 0..n {
+            let Ok((mut s, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    })
+}
+
+fn wait_for<F: Fn() -> bool>(what: &str, f: F) {
+    for _ in 0..100 {
+        if f() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[test]
+fn up_refuses_an_untrusted_dev_directory() {
+    let f = Fixture::new();
+    let files = compose_files(43010);
+    f.project_with("alpha", &as_refs(&files));
+    f.task("alpha", "t1");
+    f.cmd()
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("not trusted").and(contains("offshoot trust alpha t1")));
+    assert!(f.calls().is_empty(), "nothing ran");
+    assert!(!f.root.join("alpha/t1/log/stack-up.run").exists());
+}
+
+#[test]
+fn up_runs_the_compose_lifecycle_in_order() {
+    let f = Fixture::new();
+    let files = compose_files(43110);
+    f.project_with("alpha", &as_refs(&files));
+    let t = f.trusted_task("alpha", "t1");
+
+    let out = f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    let stdout = String::from_utf8_lossy(&out.get_output().stdout).to_string();
+    // the watcher relayed the worker's steps in order
+    let steps: Vec<usize> = [
+        "==> allocating ports",
+        "==> generating the compose override",
+        "==> hook pre-up",
+        "==> docker compose up --build",
+        "==> provision: echo provisioned",
+        "==> provision: echo again",
+        "==> hook post-provision",
+        "==> serve:",
+        "==> publishing routes",
+        "==> hook post-up",
+        "==> alpha/t1 is up at http://alpha-t1.localhost:",
+    ]
+    .iter()
+    .map(|s| {
+        stderr
+            .find(s)
+            .unwrap_or_else(|| panic!("missing step {s:?} in:\n{stderr}"))
+    })
+    .collect();
+    assert!(
+        steps.windows(2).all(|w| w[0] < w[1]),
+        "steps out of order:\n{stderr}"
+    );
+    assert!(stdout.contains("Put the url in the PR body. That is the whole point of it."));
+    assert!(stdout.contains(&format!(
+        "url       http://alpha-t1.localhost:{}",
+        f.router_port
+    )));
+
+    // env file: template copied, our keys written, template's stale port overwritten
+    let env = f.read(&t.join(".env"));
+    assert!(env.contains("KEEP=1\n"), "{env}");
+    assert!(env.contains("WEB_PORT=43110\n"), "{env}");
+    assert!(env.contains("API_PORT=43111\n"), "{env}");
+    assert!(env.contains("HOST=http://alpha-t1.localhost\n"), "{env}");
+    assert!(env.contains("NAME=alpha-t1\n"), "{env}");
+    assert!(env.contains("API=43111\n"), "{env}");
+    assert!(!env.contains("WANTED_TOKEN"), "a declaration reads nothing");
+    assert!(stderr.contains("this project wants WANTED_TOKEN and you have not provided one"));
+
+    // generated override: the .bare mount at its own path, loopback publish, extra mount
+    let override_text = f.read(&f.state.join("tasks/alpha--t1/override.yml"));
+    let bare = f.root.join("alpha/.bare").canonicalize().unwrap();
+    assert!(
+        override_text.contains(&format!("\"{0}:{0}\"", bare.display())),
+        "{override_text}"
+    );
+    assert!(
+        override_text.contains("\"127.0.0.1:43110:3000\""),
+        "{override_text}"
+    );
+    assert!(override_text.contains(":/extra\""), "{override_text}");
+    assert!(t.join("extra").is_dir(), "mount source pre-created");
+    if cfg!(target_os = "linux") {
+        assert!(override_text.contains("user: \""), "{override_text}");
+    }
+
+    // the runtime saw what it should
+    let calls = f.calls();
+    assert!(calls.contains("compose -p alpha-t1 -f "), "{calls}");
+    assert!(calls.contains("up --build -d --remove-orphans"), "{calls}");
+    assert!(calls.contains("volume create shared_cache"), "{calls}");
+    assert!(
+        calls.contains("exec alpha-t1.app: sh -c echo provisioned > provisioned.txt"),
+        "{calls}"
+    );
+    assert_eq!(f.read(&t.join("provisioned.txt")), "provisioned\nagain\n");
+    assert!(
+        calls.contains("exec -d -w /app"),
+        "serve is detached: {calls}"
+    );
+
+    // hooks ran in the worktree with the task env
+    for hook in ["pre-up", "post-provision", "post-up"] {
+        let marker = f.read(&t.join(format!("hook-{hook}.txt")));
+        assert_eq!(marker.trim(), "t1 alpha-t1.localhost 43110", "{hook}");
+    }
+    assert!(!t.join("hook-pre-down.txt").exists());
+
+    // routes: preview first, extra host after; marker says done=0
+    let record = f.read(&f.state.join("stacks/alpha--t1"));
+    assert_eq!(
+        record,
+        "alpha-t1.localhost 43110\nalpha-t1-mail.localhost 43111\n"
+    );
+    assert!(f.read(&t.join("log/stack-up.run")).contains("done=0"));
+    assert!(f
+        .read(&t.join("log/stack-up.log"))
+        .contains("==> publishing routes"));
+
+    // up again: ports kept, fresh provision step skipped, still idempotent
+    f.write(&t.join("node_modules/.package-lock.json"), "{}");
+    let out = f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(stderr.contains("(fresh, skipped)"), "{stderr}");
+    assert_eq!(f.read(&t.join("provisioned.txt")), "provisioned\n");
+    assert!(f.read(&t.join(".env")).contains("WEB_PORT=43110\n"));
+
+    // a second task takes the next slot
+    f.trusted_task("alpha", "t2");
+    f.cmd().args(["up", "alpha", "t2"]).assert().success();
+    assert!(f
+        .read(&f.root.join("alpha/t2/.env"))
+        .contains("WEB_PORT=43120\n"));
+    assert!(f
+        .read(&f.root.join("alpha/t2/.env"))
+        .contains("API_PORT=43121\n"));
+}
+
+#[test]
+fn sh_enters_the_app_container_by_state() {
+    let f = Fixture::new();
+    let files = compose_files(43210);
+    f.project_with("alpha", &as_refs(&files));
+    f.trusted_task("alpha", "t1");
+    f.cmd()
+        .args(["sh", "alpha", "t1", "--", "true"])
+        .assert()
+        .failure()
+        .stderr(contains("has no app container").and(contains("offshoot up alpha t1")));
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    f.cmd()
+        .args([
+            "sh",
+            "alpha",
+            "t1",
+            "--",
+            "sh",
+            "-c",
+            "echo $STUB_CONTAINER $STUB_WORKDIR $DEV_SLUG $DEV_PROJECT; pwd",
+        ])
+        .assert()
+        .success()
+        .stdout(contains("alpha-t1.app /app t1 alpha\n").and(contains("alpha/t1\n")));
+    // -it only with a terminal: piped, the exec had none
+    assert!(!f.calls().contains("exec -it"), "{}", f.calls());
+    std::fs::write(f.runtime.join("alpha-t1.app.state"), "created\n").unwrap();
+    f.cmd()
+        .args(["sh", "alpha", "t1", "--", "true"])
+        .assert()
+        .failure()
+        .stderr(contains("created but not running").and(contains("offshoot down alpha t1")));
+    std::fs::write(f.runtime.join("alpha-t1.app.state"), "exited\n").unwrap();
+    f.cmd()
+        .args(["sh", "alpha", "t1", "--", "true"])
+        .assert()
+        .failure()
+        .stderr(contains("container is exited").and(contains("offshoot up alpha t1")));
+}
+
+#[test]
+fn down_keeps_and_destroy_drops() {
+    let f = Fixture::new();
+    let files = compose_files(43310);
+    f.project_with("alpha", &as_refs(&files));
+    let t = f.trusted_task("alpha", "t1");
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    assert!(f.runtime.join("alpha-t1.app.state").exists());
+
+    f.cmd()
+        .args(["down", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(
+            contains("hook pre-down")
+                .and(contains("hook post-down"))
+                .and(contains("port claim are kept")),
+        );
+    assert!(!f.runtime.join("alpha-t1.app.state").exists());
+    assert!(!f.runtime.join("alpha-t1.volumes-removed").exists());
+    assert!(
+        f.state.join("stacks/alpha--t1").exists(),
+        "route record kept"
+    );
+    assert!(
+        f.read(&t.join(".env")).contains("WEB_PORT=43310"),
+        "port claim kept"
+    );
+    assert_eq!(
+        f.read(&t.join("hook-pre-down.txt")).trim(),
+        "t1 alpha-t1.localhost 43310"
+    );
+
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    f.cmd()
+        .args(["down", "--destroy", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("route record removed"));
+    assert!(f.runtime.join("alpha-t1.volumes-removed").exists());
+    assert!(!f.state.join("stacks/alpha--t1").exists());
+    assert!(!f.state.join("tasks/alpha--t1").exists());
+    assert!(t.join(".git").exists(), "never the worktree");
+    assert!(
+        f.runtime.join("volume.shared_cache").exists(),
+        "never the shared caches"
+    );
+}
+
+#[test]
+fn a_failed_launch_is_reported_with_its_log() {
+    let f = Fixture::new();
+    let files = compose_files(43410);
+    f.project_with("alpha", &as_refs(&files));
+    let t = f.trusted_task("alpha", "t1");
+    f.cmd()
+        .env("STUB_UP_MODE", "die")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(
+            contains("failed to come up (rc=1)").and(contains("boom: the stub was told to die")),
+        )
+        .stderr(contains("up failed (rc=1)"));
+    assert!(f.read(&t.join("log/stack-up.run")).contains("done=1"));
+    assert!(
+        !f.state.join("stacks/alpha--t1").exists(),
+        "nothing published"
+    );
+}
+
+#[test]
+fn detach_reattach_and_sh_wait_on_the_marker() {
+    let f = Fixture::new();
+    let files = compose_files(43510);
+    f.project_with("alpha", &as_refs(&files));
+    let t = f.trusted_task("alpha", "t1");
+    f.cmd()
+        .env("STUB_UP_MODE", "slow")
+        .env("STUB_UP_DELAY", "3")
+        .args(["up", "--detach", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("launch running as pid"));
+    let marker = f.read(&t.join("log/stack-up.run"));
+    assert!(
+        marker.starts_with("pid=") && !marker.contains("done="),
+        "{marker}"
+    );
+    // sh waits the same way instead of refusing, then enters
+    f.cmd()
+        .args([
+            "sh",
+            "alpha",
+            "t1",
+            "--",
+            "sh",
+            "-c",
+            "echo entered $STUB_CONTAINER",
+        ])
+        .assert()
+        .success()
+        .stderr(contains("still coming up; waiting").and(contains("alpha/t1 is up")))
+        .stdout("entered alpha-t1.app\n");
+    assert!(f.read(&t.join("log/stack-up.run")).contains("done=0"));
+    // up on a finished launch just runs again
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+}
+
+#[test]
+fn down_stops_a_launch_in_progress() {
+    let f = Fixture::new();
+    let files = compose_files(43610);
+    f.project_with("alpha", &as_refs(&files));
+    let t = f.trusted_task("alpha", "t1");
+    f.cmd()
+        .env("STUB_UP_MODE", "hang")
+        .args(["up", "-d", "alpha", "t1"])
+        .assert()
+        .success();
+    // a second up attaches rather than starting another
+    f.cmd()
+        .env("STUB_UP_MODE", "hang")
+        .args(["up", "-d", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("already coming up"));
+    let pid: i32 = f
+        .read(&t.join("log/stack-up.run"))
+        .trim()
+        .strip_prefix("pid=")
+        .unwrap()
+        .parse()
+        .unwrap();
+    f.cmd()
+        .args(["down", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("stopping the launch in progress"));
+    wait_for("worker to die", || {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .output()
+            .map(|o| !o.status.success())
+            .unwrap_or(true)
+    });
+}
+
+#[test]
+fn the_router_proxies_publishes_and_answers_for_the_dead() {
+    let f = Fixture::new();
+    let files = compose_files(43710);
+    f.project_with("alpha", &as_refs(&files));
+    f.trusted_task("alpha", "t1");
+    f.cmd()
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("router listening"));
+    assert!(f.state.join("router.pid").exists());
+
+    let (status, body) = http_get(&f, "localhost", "/");
+    assert_eq!(status, 200);
+    assert!(body.contains("alpha/t1") && body.contains("down"), "{body}");
+    let (status, body) = http_get(&f, "alpha-t1.localhost", "/anything");
+    assert_eq!(status, 503);
+    assert!(body.contains("offshoot up alpha t1"), "{body}");
+    let (status, body) = http_get(&f, "alpha-t1-mail.localhost", "/");
+    assert_eq!(status, 503);
+    assert!(body.contains(":43711") || body.contains("43711"), "{body}");
+    let (status, body) = http_get(&f, "nobody.localhost", "/");
+    assert_eq!(status, 404);
+    assert!(body.contains("nobody.localhost"), "{body}");
+
+    // something answers on the port: the proxy pumps bytes through
+    let server = serve_once(43710, "hello from the app", 2);
+    let (status, body) = http_get(&f, "alpha-t1.localhost", "/x");
+    assert_eq!(status, 200);
+    assert_eq!(body, "hello from the app");
+    let (status, body) = http_get(&f, "ALPHA-T1.localhost:9999", "/x");
+    assert_eq!(
+        status, 200,
+        "host matching is case-insensitive and ignores the port"
+    );
+    assert_eq!(body, "hello from the app");
+    server.join().unwrap();
+
+    f.cmd()
+        .args(["router", "status"])
+        .assert()
+        .success()
+        .stdout(contains("router listening").and(contains("alpha-t1.localhost -> :43710")));
+    f.cmd()
+        .args(["router", "stop"])
+        .assert()
+        .success()
+        .stderr(contains("router stopped"));
+    wait_for("router to stop", || {
+        TcpStream::connect(("127.0.0.1", f.router_port)).is_err()
+    });
+}
+
+#[test]
+fn url_reports_one_task_or_every_preview() {
+    let f = Fixture::new();
+    let files = compose_files(43810);
+    f.project_with("alpha", &as_refs(&files));
+    f.trusted_task("alpha", "t1");
+    let t2 = f.trusted_task("alpha", "t2");
+    f.cmd()
+        .args(["url", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("published no preview").and(contains("offshoot up alpha t1")));
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    f.cmd().args(["up", "alpha", "t2"]).assert().success();
+    let url = format!("http://alpha-t1.localhost:{}", f.router_port);
+    f.cmd()
+        .args(["url", "alpha", "t1"])
+        .assert()
+        .success()
+        .stdout(contains(&url).and(contains("alpha-t1-mail.localhost")))
+        .stderr(contains("down"));
+    // zero names in a task means that task; elsewhere, the list
+    f.cmd()
+        .current_dir(&t2)
+        .args(["url"])
+        .assert()
+        .success()
+        .stdout(contains("alpha-t2.localhost"));
+    f.cmd()
+        .current_dir(&f.root)
+        .args(["url"])
+        .assert()
+        .success()
+        .stdout(
+            contains("alpha/t1")
+                .and(contains("alpha/t2"))
+                .and(contains("down")),
+        );
+    let server = serve_once(43810, "up", 1);
+    f.cmd()
+        .current_dir(f.root.join("alpha/main"))
+        .args(["url"])
+        .assert()
+        .success()
+        .stdout(contains("alpha/t1                 up"));
+    drop(server);
+}
+
+#[test]
+fn secrets_come_from_the_users_config_and_seed_once() {
+    let f = Fixture::new();
+    let files = compose_files(43910);
+    f.project_with("alpha", &as_refs(&files));
+    let t = f.trusted_task("alpha", "t1");
+    f.write(&f.tmp.path().join("secrets/other"), "from-a-file\n");
+    f.write_config(
+        "[projects.alpha.secrets]\nGH_TOKEN = \"env:FIXTURE_TOKEN\"\nOTHER = \"file:other\"\n",
+    );
+    // a source that is missing is an error naming it
+    f.cmd()
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("environment variable FIXTURE_TOKEN is not set"));
+    // the first seed asks once; without a terminal that is a refusal
+    f.cmd()
+        .env("FIXTURE_TOKEN", "tok-1")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("GH_TOKEN  from env:FIXTURE_TOKEN").and(contains("needs a yes")));
+    assert!(!t.join(".env").exists());
+    f.cmd()
+        .env("FIXTURE_TOKEN", "tok-1")
+        .env("DEV_YES", "1")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(
+            contains("seeded GH_TOKEN from env:FIXTURE_TOKEN")
+                .and(contains("seeded OTHER from file:other")),
+        );
+    let env = f.read(&t.join(".env"));
+    assert!(
+        env.contains("GH_TOKEN=tok-1\n") && env.contains("OTHER=from-a-file\n"),
+        "{env}"
+    );
+    // never overwritten, and later tasks seed silently
+    f.cmd()
+        .env("FIXTURE_TOKEN", "tok-2")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("seeded").not());
+    assert!(f.read(&t.join(".env")).contains("GH_TOKEN=tok-1\n"));
+    f.trusted_task("alpha", "t2");
+    f.cmd()
+        .env("FIXTURE_TOKEN", "tok-2")
+        .args(["up", "alpha", "t2"])
+        .assert()
+        .success()
+        .stderr(contains("needs a yes").not());
+    assert!(f
+        .read(&f.root.join("alpha/t2/.env"))
+        .contains("GH_TOKEN=tok-2\n"));
+}
+
+#[test]
+fn test_logs_and_restart_hooks_replace_the_defaults() {
+    let f = Fixture::new();
+    let mut files = compose_files(44010);
+    files.push((
+        ".dev/hooks/logs".to_string(),
+        "#!/bin/sh\necho \"logs hook $*\"\n".to_string(),
+        true,
+    ));
+    files.push((
+        ".dev/hooks/restart".to_string(),
+        "#!/bin/sh\necho \"restart hook $1\"\n".to_string(),
+        true,
+    ));
+    f.project_with("alpha", &as_refs(&files));
+    let t = f.trusted_task("alpha", "t1");
+    f.cmd()
+        .args(["test", "alpha", "t1", "--", "--fail", "x"])
+        .assert()
+        .code(3)
+        .stdout("test hook for t1 with: t1 --fail x\n");
+    f.cmd()
+        .args(["test", "alpha", "t1"])
+        .assert()
+        .success()
+        .stdout("test hook for t1 with: t1\n");
+    f.cmd()
+        .args(["logs", "alpha", "t1", "-n", "5"])
+        .assert()
+        .success()
+        .stdout("logs hook t1 -n 5\n");
+    f.cmd()
+        .args(["restart", "alpha", "t1"])
+        .assert()
+        .success()
+        .stdout("restart hook t1\n");
+    // no hook: no test; logs tails log/*.log
+    f.write(&t.join(".dev/hooks/test"), "");
+    std::fs::remove_file(t.join(".dev/hooks/test")).unwrap();
+    std::fs::remove_file(t.join(".dev/hooks/logs")).unwrap();
+    f.cmd().args(["trust", "alpha", "t1"]).assert().success();
+    f.cmd()
+        .args(["test", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("no .dev/hooks/test hook"));
+    f.cmd()
+        .args(["logs", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("no log/*.log yet"));
+}
+
+#[test]
+fn the_ready_check_goes_through_the_proxy() {
+    let f = Fixture::new();
+    let base = 44110;
+    let files = compose_files(base);
+    f.project_with("alpha", &as_refs(&files));
+    let t = f.trusted_task("alpha", "t1");
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    let manifest = fixture::compose_manifest(base).replace(
+        "app = \"app\"\n",
+        "app = \"app\"\nready = { url = \"{url}/healthz\", status = 200, timeout = \"3s\" }\n",
+    );
+    f.write(&t.join(".dev/stack.toml"), &manifest);
+    f.cmd()
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("not trusted").and(contains("modified  stack.toml")));
+    f.cmd().args(["trust", "alpha", "t1"]).assert().success();
+    f.cmd()
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("did not answer 200 within 3s"));
+    let server = serve_once(base, "ok", 4);
+    f.cmd()
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(contains(&format!(
+            "http://alpha-t1.localhost:{}/healthz answered 200",
+            f.router_port
+        )));
+    drop(server);
+}
+
+#[test]
+fn the_script_driver_hands_the_lifecycle_to_hooks() {
+    let f = Fixture::new();
+    let files = vec![
+        (
+            ".dev/stack.toml",
+            "[stack]\ndriver = \"script\"\n[ports]\nweb = { from = 44210, env = \"PORT\", preview = true }\n[env]\nfile = \".env\"\n",
+            false,
+        ),
+        (
+            ".dev/hooks/up",
+            "#!/bin/sh\necho \"==> script up $1 on $DEV_PORT_WEB at $DEV_HOST ($DEV_URL)\"\necho \"$DEV_PORT_WEB $DEV_HOST $DEV_SLUG $DEV_PROJECT\" > up.txt\n",
+            true,
+        ),
+        (
+            ".dev/hooks/down",
+            "#!/bin/sh\necho \"down $*\" > down.txt\n",
+            true,
+        ),
+    ];
+    f.project_with("beta", &files);
+    let t = f.trusted_task("beta", "t1");
+    f.cmd()
+        .args(["up", "beta", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("==> script up t1 on 44210 at beta-t1.localhost"));
+    assert_eq!(
+        f.read(&t.join("up.txt")).trim(),
+        "44210 beta-t1.localhost t1 beta"
+    );
+    assert_eq!(
+        f.read(&f.state.join("stacks/beta--t1")),
+        "beta-t1.localhost 44210\n"
+    );
+    assert!(f.calls().is_empty(), "no runtime for a script stack");
+    assert!(f.read(&t.join(".env")).contains("PORT=44210\n"));
+    // sh on a script stack is a host shell
+    f.cmd()
+        .args(["sh", "beta", "t1", "--", "pwd"])
+        .assert()
+        .success()
+        .stderr(contains("host shell"))
+        .stdout(contains("beta/t1"));
+    f.cmd().args(["down", "beta", "t1"]).assert().success();
+    assert_eq!(f.read(&t.join("down.txt")).trim(), "down t1");
+    f.cmd()
+        .args(["down", "--destroy", "beta", "t1"])
+        .assert()
+        .success();
+    assert_eq!(f.read(&t.join("down.txt")).trim(), "down t1 --destroy");
+    assert!(!f.state.join("stacks/beta--t1").exists());
+    // [serve] is a config error under the script driver
+    f.write(
+        &t.join(".dev/stack.toml"),
+        "[stack]\ndriver = \"script\"\n[serve]\nrun = \"x\"\n",
+    );
+    f.cmd().args(["trust", "beta", "t1"]).assert().success();
+    f.cmd()
+        .args(["up", "beta", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("belong in the hook under driver = \"script\""));
+    // a script project with no up hook is refused, not silently up
+    f.write(&t.join(".dev/stack.toml"), "[stack]\ndriver = \"script\"\n");
+    std::fs::remove_file(t.join(".dev/hooks/up")).unwrap();
+    f.cmd().args(["trust", "beta", "t1"]).assert().success();
+    f.cmd()
+        .args(["up", "beta", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("no .dev/hooks/up hook"));
+    let _ = Path::new("");
+}

@@ -133,7 +133,10 @@ fn summary(paths: &Paths, task: &Task, from: &str) -> Result<()> {
     let stack = match manifest::load(&task.dir)? {
         Some(m) => format!(
             "{} driver declared in {}/{} (stacks are not in this build yet)",
-            m.driver,
+            match m.stack.driver {
+                crate::manifest::Driver::Compose => "compose",
+                crate::manifest::Driver::Script => "script",
+            },
             manifest::DIR,
             manifest::FILE
         ),
