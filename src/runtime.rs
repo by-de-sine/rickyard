@@ -180,7 +180,6 @@ impl Runtime {
     }
 
     /// The image's `Os` and `Architecture` for a container (the agent carry-in checks it).
-    #[allow(dead_code)] // used by `agent`, the next slice
     pub fn platform(&self, id: &str) -> Option<(String, String)> {
         let image = self.capture(&["inspect", "-f", "{{.Image}}", id]).ok()?;
         let out = self

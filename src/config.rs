@@ -34,6 +34,8 @@ pub struct UserConfig {
     pub router: RouterConfig,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectConfig>,
+    #[serde(default)]
+    pub agent: crate::agent::AgentConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]

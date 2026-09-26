@@ -45,6 +45,10 @@ pub enum Verb {
     Test(RawArgs),
     /// Open a shell, or run a command, in the task: its app container when it has one
     Sh(RawArgs),
+    /// Start the configured coding agent in the task, where the toolchain is
+    Agent(RawArgs),
+    /// Copy a file (or stdin) to the terminal clipboard over OSC 52
+    Copy(CopyArgs),
     /// Record a project's .dev/ directory as trusted to execute
     Trust(TrustArgs),
     /// Print completion candidates, or a shell completion script
@@ -144,6 +148,12 @@ pub struct CompleteArgs {
 }
 
 #[derive(Args)]
+pub struct CopyArgs {
+    /// The file to copy; stdin when omitted
+    pub file: Option<PathBuf>,
+}
+
+#[derive(Args)]
 pub struct RouterArgs {
     #[command(subcommand)]
     pub action: RouterAction,
@@ -189,6 +199,8 @@ pub fn run() -> Result<()> {
         Verb::Logs(_) => cmd::logs::run(&paths, &ctx, &rest()),
         Verb::Test(_) => cmd::test::run(&paths, &ctx, &rest()),
         Verb::Sh(_) => cmd::sh::run(&paths, &ctx, &rest()),
+        Verb::Agent(_) => cmd::agent::run(&paths, &ctx, &rest()),
+        Verb::Copy(args) => cmd::copy::run(args),
         Verb::Trust(args) => cmd::trust::run(&paths, &ctx, args),
         Verb::Complete(args) => cmd::complete::run(&paths, args),
         Verb::Router(args) => cmd::router::run(&paths, args),

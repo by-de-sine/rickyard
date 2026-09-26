@@ -375,3 +375,49 @@ pub fn as_refs(files: &[(String, String, bool)]) -> Vec<(&str, &str, bool)> {
         .map(|(p, c, x)| (p.as_str(), c.as_str(), *x))
         .collect()
 }
+
+/// This host's `(os, arch)` in the runtime's vocabulary, for `STUB_PLATFORM`.
+pub fn host_platform() -> String {
+    let os = if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    };
+    format!("{os} {arch}")
+}
+
+impl Fixture {
+    /// A stub agent laid out like a native installer:
+    /// `home/.local/share/<name>/versions/<version>/<name>`, with
+    /// `bin/<name>` a symlink to it. Prints its arguments and environment.
+    pub fn native_agent(&self, name: &str, version: &str) -> PathBuf {
+        let real = self
+            .home
+            .join(".local/share")
+            .join(name)
+            .join("versions")
+            .join(version)
+            .join(name);
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(
+            &real,
+            format!(
+                "#!/bin/sh\necho \"{name} {version} args=[$*] cwd=$(pwd) slug=$DEV_SLUG home=$HOME env=$FAKE_ENV\"\necho \"path=$PATH\"\n"
+            ),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let link = self.bin.join(name);
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        real
+    }
+}

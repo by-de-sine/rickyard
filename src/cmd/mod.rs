@@ -1,4 +1,6 @@
+pub mod agent;
 pub mod complete;
+pub mod copy;
 pub mod down;
 pub mod init;
 pub mod logs;

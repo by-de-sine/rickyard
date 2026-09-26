@@ -60,6 +60,20 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
             None => volumes.push(format!("{}:{container}", host_path.display())),
         }
     }
+    // the agent's config and credentials, at their host paths, and the carry dir
+    if let Ok(agent) = crate::agent::resolve(&paths.user.agent) {
+        for m in crate::agent::mounts(&agent) {
+            let ro = if m.ro { ":ro" } else { "" };
+            volumes.push(format!("{}:{}{ro}", m.host.display(), m.container));
+        }
+    }
+    let carry = crate::agent::carry_dir(paths);
+    std::fs::create_dir_all(&carry)?;
+    volumes.push(format!(
+        "{}:{}:ro",
+        carry.display(),
+        crate::agent::CARRY_MOUNT
+    ));
     app_lines.push("    volumes:".to_string());
     for v in &volumes {
         app_lines.push(format!("      - \"{v}\""));
