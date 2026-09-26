@@ -64,7 +64,7 @@ fn wait_for<F: Fn() -> bool>(what: &str, f: F) {
 #[test]
 fn up_refuses_an_untrusted_dev_directory() {
     let f = Fixture::new();
-    let files = compose_files(43010);
+    let files = compose_files(23010);
     f.project_with("alpha", &as_refs(&files));
     f.task("alpha", "t1");
     f.cmd()
@@ -79,7 +79,7 @@ fn up_refuses_an_untrusted_dev_directory() {
 #[test]
 fn up_runs_the_compose_lifecycle_in_order() {
     let f = Fixture::new();
-    let files = compose_files(43110);
+    let files = compose_files(23110);
     f.project_with("alpha", &as_refs(&files));
     let t = f.trusted_task("alpha", "t1");
 
@@ -120,11 +120,11 @@ fn up_runs_the_compose_lifecycle_in_order() {
     // env file: template copied, our keys written, template's stale port overwritten
     let env = f.read(&t.join(".env"));
     assert!(env.contains("KEEP=1\n"), "{env}");
-    assert!(env.contains("WEB_PORT=43110\n"), "{env}");
-    assert!(env.contains("API_PORT=43111\n"), "{env}");
+    assert!(env.contains("WEB_PORT=23110\n"), "{env}");
+    assert!(env.contains("API_PORT=23111\n"), "{env}");
     assert!(env.contains("HOST=http://alpha-t1.localhost\n"), "{env}");
     assert!(env.contains("NAME=alpha-t1\n"), "{env}");
-    assert!(env.contains("API=43111\n"), "{env}");
+    assert!(env.contains("API=23111\n"), "{env}");
     assert!(!env.contains("WANTED_TOKEN"), "a declaration reads nothing");
     assert!(stderr.contains("this project wants WANTED_TOKEN and you have not provided one"));
 
@@ -136,7 +136,7 @@ fn up_runs_the_compose_lifecycle_in_order() {
         "{override_text}"
     );
     assert!(
-        override_text.contains("\"127.0.0.1:43110:3000\""),
+        override_text.contains("\"127.0.0.1:23110:3000\""),
         "{override_text}"
     );
     assert!(override_text.contains(":/extra\""), "{override_text}");
@@ -163,7 +163,7 @@ fn up_runs_the_compose_lifecycle_in_order() {
     // hooks ran in the worktree with the task env
     for hook in ["pre-up", "post-provision", "post-up"] {
         let marker = f.read(&t.join(format!("hook-{hook}.txt")));
-        assert_eq!(marker.trim(), "t1 alpha-t1.localhost 43110", "{hook}");
+        assert_eq!(marker.trim(), "t1 alpha-t1.localhost 23110", "{hook}");
     }
     assert!(!t.join("hook-pre-down.txt").exists());
 
@@ -171,7 +171,7 @@ fn up_runs_the_compose_lifecycle_in_order() {
     let record = f.read(&f.state.join("stacks/alpha--t1"));
     assert_eq!(
         record,
-        "alpha-t1.localhost 43110\nalpha-t1-mail.localhost 43111\n"
+        "alpha-t1.localhost 23110\nalpha-t1-mail.localhost 23111\n"
     );
     assert!(f.read(&t.join("log/stack-up.run")).contains("done=0"));
     assert!(f
@@ -184,23 +184,23 @@ fn up_runs_the_compose_lifecycle_in_order() {
     let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
     assert!(stderr.contains("(fresh, skipped)"), "{stderr}");
     assert_eq!(f.read(&t.join("provisioned.txt")), "provisioned\n");
-    assert!(f.read(&t.join(".env")).contains("WEB_PORT=43110\n"));
+    assert!(f.read(&t.join(".env")).contains("WEB_PORT=23110\n"));
 
     // a second task takes the next slot
     f.trusted_task("alpha", "t2");
     f.cmd().args(["up", "alpha", "t2"]).assert().success();
     assert!(f
         .read(&f.root.join("alpha/t2/.env"))
-        .contains("WEB_PORT=43120\n"));
+        .contains("WEB_PORT=23120\n"));
     assert!(f
         .read(&f.root.join("alpha/t2/.env"))
-        .contains("API_PORT=43121\n"));
+        .contains("API_PORT=23121\n"));
 }
 
 #[test]
 fn sh_enters_the_app_container_by_state() {
     let f = Fixture::new();
-    let files = compose_files(43210);
+    let files = compose_files(23210);
     f.project_with("alpha", &as_refs(&files));
     f.trusted_task("alpha", "t1");
     f.cmd()
@@ -241,7 +241,7 @@ fn sh_enters_the_app_container_by_state() {
 #[test]
 fn down_keeps_and_destroy_drops() {
     let f = Fixture::new();
-    let files = compose_files(43310);
+    let files = compose_files(23310);
     f.project_with("alpha", &as_refs(&files));
     let t = f.trusted_task("alpha", "t1");
     f.cmd().args(["up", "alpha", "t1"]).assert().success();
@@ -263,12 +263,12 @@ fn down_keeps_and_destroy_drops() {
         "route record kept"
     );
     assert!(
-        f.read(&t.join(".env")).contains("WEB_PORT=43310"),
+        f.read(&t.join(".env")).contains("WEB_PORT=23310"),
         "port claim kept"
     );
     assert_eq!(
         f.read(&t.join("hook-pre-down.txt")).trim(),
-        "t1 alpha-t1.localhost 43310"
+        "t1 alpha-t1.localhost 23310"
     );
 
     f.cmd().args(["up", "alpha", "t1"]).assert().success();
@@ -290,7 +290,7 @@ fn down_keeps_and_destroy_drops() {
 #[test]
 fn a_failed_launch_is_reported_with_its_log() {
     let f = Fixture::new();
-    let files = compose_files(43410);
+    let files = compose_files(23410);
     f.project_with("alpha", &as_refs(&files));
     let t = f.trusted_task("alpha", "t1");
     f.cmd()
@@ -312,7 +312,7 @@ fn a_failed_launch_is_reported_with_its_log() {
 #[test]
 fn detach_reattach_and_sh_wait_on_the_marker() {
     let f = Fixture::new();
-    let files = compose_files(43510);
+    let files = compose_files(23510);
     f.project_with("alpha", &as_refs(&files));
     let t = f.trusted_task("alpha", "t1");
     f.cmd()
@@ -350,7 +350,7 @@ fn detach_reattach_and_sh_wait_on_the_marker() {
 #[test]
 fn down_stops_a_launch_in_progress() {
     let f = Fixture::new();
-    let files = compose_files(43610);
+    let files = compose_files(23610);
     f.project_with("alpha", &as_refs(&files));
     let t = f.trusted_task("alpha", "t1");
     f.cmd()
@@ -389,7 +389,7 @@ fn down_stops_a_launch_in_progress() {
 #[test]
 fn the_router_proxies_publishes_and_answers_for_the_dead() {
     let f = Fixture::new();
-    let files = compose_files(43710);
+    let files = compose_files(23710);
     f.project_with("alpha", &as_refs(&files));
     f.trusted_task("alpha", "t1");
     f.cmd()
@@ -407,13 +407,13 @@ fn the_router_proxies_publishes_and_answers_for_the_dead() {
     assert!(body.contains("offshoot up alpha t1"), "{body}");
     let (status, body) = http_get(&f, "alpha-t1-mail.localhost", "/");
     assert_eq!(status, 503);
-    assert!(body.contains(":43711") || body.contains("43711"), "{body}");
+    assert!(body.contains(":23711") || body.contains("23711"), "{body}");
     let (status, body) = http_get(&f, "nobody.localhost", "/");
     assert_eq!(status, 404);
     assert!(body.contains("nobody.localhost"), "{body}");
 
     // something answers on the port: the proxy pumps bytes through
-    let server = serve_once(43710, "hello from the app", 2);
+    let server = serve_once(23710, "hello from the app", 2);
     let (status, body) = http_get(&f, "alpha-t1.localhost", "/x");
     assert_eq!(status, 200);
     assert_eq!(body, "hello from the app");
@@ -429,7 +429,7 @@ fn the_router_proxies_publishes_and_answers_for_the_dead() {
         .args(["router", "status"])
         .assert()
         .success()
-        .stdout(contains("router listening").and(contains("alpha-t1.localhost -> :43710")));
+        .stdout(contains("router listening").and(contains("alpha-t1.localhost -> :23710")));
     f.cmd()
         .args(["router", "stop"])
         .assert()
@@ -443,7 +443,7 @@ fn the_router_proxies_publishes_and_answers_for_the_dead() {
 #[test]
 fn url_reports_one_task_or_every_preview() {
     let f = Fixture::new();
-    let files = compose_files(43810);
+    let files = compose_files(23810);
     f.project_with("alpha", &as_refs(&files));
     f.trusted_task("alpha", "t1");
     let t2 = f.trusted_task("alpha", "t2");
@@ -478,7 +478,7 @@ fn url_reports_one_task_or_every_preview() {
                 .and(contains("alpha/t2"))
                 .and(contains("down")),
         );
-    let server = serve_once(43810, "up", 1);
+    let server = serve_once(23810, "up", 1);
     f.cmd()
         .current_dir(f.root.join("alpha/main"))
         .args(["url"])
@@ -491,7 +491,7 @@ fn url_reports_one_task_or_every_preview() {
 #[test]
 fn secrets_come_from_the_users_config_and_seed_once() {
     let f = Fixture::new();
-    let files = compose_files(43910);
+    let files = compose_files(23910);
     f.project_with("alpha", &as_refs(&files));
     let t = f.trusted_task("alpha", "t1");
     f.write(&f.tmp.path().join("secrets/other"), "from-a-file\n");
@@ -550,7 +550,7 @@ fn secrets_come_from_the_users_config_and_seed_once() {
 #[test]
 fn test_logs_and_restart_hooks_replace_the_defaults() {
     let f = Fixture::new();
-    let mut files = compose_files(44010);
+    let mut files = compose_files(24010);
     files.push((
         ".dev/hooks/logs".to_string(),
         "#!/bin/sh\necho \"logs hook $*\"\n".to_string(),
@@ -603,7 +603,7 @@ fn test_logs_and_restart_hooks_replace_the_defaults() {
 #[test]
 fn the_ready_check_goes_through_the_proxy() {
     let f = Fixture::new();
-    let base = 44110;
+    let base = 24110;
     let files = compose_files(base);
     f.project_with("alpha", &as_refs(&files));
     let t = f.trusted_task("alpha", "t1");
@@ -642,7 +642,7 @@ fn the_script_driver_hands_the_lifecycle_to_hooks() {
     let files = vec![
         (
             ".dev/stack.toml",
-            "[stack]\ndriver = \"script\"\n[ports]\nweb = { from = 44210, env = \"PORT\", preview = true }\n[env]\nfile = \".env\"\n",
+            "[stack]\ndriver = \"script\"\n[ports]\nweb = { from = 24210, env = \"PORT\", preview = true }\n[env]\nfile = \".env\"\n",
             false,
         ),
         (
@@ -662,17 +662,17 @@ fn the_script_driver_hands_the_lifecycle_to_hooks() {
         .args(["up", "beta", "t1"])
         .assert()
         .success()
-        .stderr(contains("==> script up t1 on 44210 at beta-t1.localhost"));
+        .stderr(contains("==> script up t1 on 24210 at beta-t1.localhost"));
     assert_eq!(
         f.read(&t.join("up.txt")).trim(),
-        "44210 beta-t1.localhost t1 beta"
+        "24210 beta-t1.localhost t1 beta"
     );
     assert_eq!(
         f.read(&f.state.join("stacks/beta--t1")),
-        "beta-t1.localhost 44210\n"
+        "beta-t1.localhost 24210\n"
     );
     assert!(f.calls().is_empty(), "no runtime for a script stack");
-    assert!(f.read(&t.join(".env")).contains("PORT=44210\n"));
+    assert!(f.read(&t.join(".env")).contains("PORT=24210\n"));
     // sh on a script stack is a host shell
     f.cmd()
         .args(["sh", "beta", "t1", "--", "pwd"])

@@ -90,16 +90,17 @@ impl Fixture {
         ]
     }
 
-    /// The user config: the fixture's router port, plus whatever the test adds.
+    /// The user config: whatever the test adds, plus the fixture's router
+    /// port and listen address (folded into the test's own `[router]` table
+    /// when it has one, appended otherwise).
     pub fn write_config(&self, extra: &str) {
-        std::fs::write(
-            &self.config,
-            format!(
-                "[router]\nport = {}\nlisten = \"127.0.0.1\"\n{extra}",
-                self.router_port
-            ),
-        )
-        .unwrap();
+        let router = format!("port = {}\nlisten = \"127.0.0.1\"\n", self.router_port);
+        let text = if extra.contains("[router]\n") {
+            extra.replacen("[router]\n", &format!("[router]\n{router}"), 1)
+        } else {
+            format!("{extra}\n[router]\n{router}")
+        };
+        std::fs::write(&self.config, text).unwrap();
     }
 
     /// The stub runtime's call log.
@@ -163,6 +164,35 @@ impl Fixture {
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    /// Real git with extra environment (dates, for instance).
+    pub fn git_with_env(&self, dir: &Path, args: &[&str], extra: &[(&str, &str)]) -> String {
+        let mut c = std::process::Command::new("git");
+        c.arg("-C").arg(dir).args(args);
+        for (k, v) in self.env_pairs() {
+            c.env(k, v);
+        }
+        for (k, v) in extra {
+            c.env(k, v);
+        }
+        let out = c.output().expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    }
+
+    /// A stub `gh` whose `pr list` prints the JSON at `prs` (a file the test
+    /// writes), so the forge provider can be exercised without a network.
+    pub fn stub_gh(&self, prs: &Path) {
+        self.stub(
+            "gh",
+            &format!("case \"$1 $2\" in \"pr list\") cat '{}';; *) echo \"stub gh: $*\" >&2; exit 1;; esac\n", prs.display()),
+        );
     }
 
     /// Real git; `true` when it exits zero.
@@ -343,6 +373,12 @@ pub fn compose_files(base: u16) -> Vec<(String, String, bool)> {
             false,
         ),
         ("package-lock.json".to_string(), "{}\n".to_string(), false),
+        // what the tool and the stack write into a worktree is the project's to ignore
+        (
+            ".gitignore".to_string(),
+            ".env\nlog/\nextra/\nnode_modules/\nprovisioned.txt\nhook-*.txt\n".to_string(),
+            false,
+        ),
     ];
     for hook in [
         "pre-up",

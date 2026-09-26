@@ -46,7 +46,7 @@ fn agent_runs_on_the_host_when_there_is_no_stack_and_passes_the_line_through() {
 #[test]
 fn agent_enters_the_container_and_carries_the_host_binary_in() {
     let f = Fixture::new();
-    let files = compose_files(45010);
+    let files = compose_files(25010);
     f.project_with("alpha", &as_refs(&files));
     f.trusted_task("alpha", "t1");
     f.native_agent("fake-agent", "1.2.3");
@@ -136,7 +136,7 @@ fn agent_enters_the_container_and_carries_the_host_binary_in() {
 #[test]
 fn carry_is_skipped_when_the_container_is_another_platform() {
     let f = Fixture::new();
-    let files = compose_files(45110);
+    let files = compose_files(25110);
     f.project_with("alpha", &as_refs(&files));
     f.trusted_task("alpha", "t1");
     f.native_agent("fake-agent", "2.0.0");

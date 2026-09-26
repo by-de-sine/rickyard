@@ -229,6 +229,7 @@ impl Prepared {
                 for (host, port) in &record.entries {
                     ui::note(format!("{host} -> :{port}"));
                 }
+                router::publish(paths)?;
             }
             None => ui::note("no preview port declared; nothing to publish"),
         }
@@ -259,6 +260,7 @@ impl Prepared {
                 &self.task.slug,
             )? {
                 ui::step("route record removed");
+                router::publish(paths)?;
             }
             let dir = paths.task_dir(&self.task.project.name, &self.task.slug);
             if dir.exists() {

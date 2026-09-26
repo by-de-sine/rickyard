@@ -5,6 +5,7 @@ pub mod down;
 pub mod init;
 pub mod logs;
 pub mod ls;
+pub mod reap;
 pub mod restart;
 pub mod router;
 pub mod sh;

@@ -215,7 +215,7 @@ fn task_falls_back_to_local_head_without_an_origin() {
         .args(["ls"])
         .assert()
         .success()
-        .stdout(contains("no-origin"));
+        .stdout(contains("empty").and(contains("no-github")));
 }
 
 #[test]
@@ -511,7 +511,7 @@ fn trust_is_recorded_per_project_and_invalidated_by_change() {
 }
 
 #[test]
-fn ls_reports_git_signals_and_json() {
+fn ls_reports_git_state_and_json() {
     let f = Fixture::new();
     f.init_project("alpha");
     let t = f.task("alpha", "work");
@@ -521,11 +521,11 @@ fn ls_reports_git_signals_and_json() {
             .and(contains("empty")),
     );
     std::fs::write(t.join("new.txt"), "x").unwrap();
-    f.cmd()
-        .args(["ls", "alpha"])
-        .assert()
-        .success()
-        .stdout(contains("dirty").and(contains("empty").not()));
+    f.cmd().args(["ls", "alpha"]).assert().success().stdout(
+        contains("active")
+            .and(contains("dirty"))
+            .and(contains("empty").not()),
+    );
     f.git(&t, &["add", "."]);
     f.git(&t, &["commit", "-q", "-m", "w"]);
 
@@ -540,14 +540,18 @@ fn ls_reports_git_signals_and_json() {
     assert_eq!(task["ahead"], 1);
     assert_eq!(task["behind"], 0);
     assert_eq!(task["dirty"], false);
-    assert!(task["signals"]
+    assert_eq!(task["state"], "active");
+    assert_eq!(task["unpushed"], true);
+    assert!(task["pr"].is_null());
+    assert!(task["preview"].is_null());
+    assert!(task["flags"]
         .as_array()
         .unwrap()
-        .contains(&"ahead 1".into()));
+        .contains(&"unpushed".into()));
 
-    // The remote moves; --fetch makes that visible.
+    // The remote moves; the default fetch makes that visible.
     f.push_commit("alpha", "main", "more.txt");
-    let out = f.cmd().args(["ls", "--fetch", "--json"]).assert().success();
+    let out = f.cmd().args(["ls", "--json"]).assert().success();
     let doc: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(doc["tasks"][0]["behind"], 1);
 

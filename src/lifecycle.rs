@@ -1,0 +1,285 @@
+//! The lifecycle of a task, and what needs attention. This is the part
+//! nobody else has, and it depends only on git, the route records and one
+//! forge call per project.
+//!
+//! Lifecycle word, first rule that fits: `merged`, `abandoned` (PR closed,
+//! not merged), `review` (PR open), `active` (commits ahead of the base, or
+//! dirty), `empty`. Commits are counted against `origin/<base>` after a
+//! fetch of that branch. Flags: `reclaim`, `unpushed`, `dirty`,
+//! `preview-down`, `quiet`, `detached`, `no-github`; `reclaim` never with
+//! `dirty` or `unpushed`.
+
+use anyhow::Result;
+use serde::Serialize;
+use std::process::Command;
+
+use crate::config::Paths;
+use crate::forge::{self, PrState};
+use crate::layout::{Project, Task};
+use crate::ui;
+use crate::{git, router, routes};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Merged,
+    Abandoned,
+    Review,
+    Active,
+    Empty,
+}
+
+impl State {
+    pub fn word(self) -> &'static str {
+        match self {
+            State::Merged => "merged",
+            State::Abandoned => "abandoned",
+            State::Review => "review",
+            State::Active => "active",
+            State::Empty => "empty",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PrRef {
+    pub number: u64,
+    pub state: String,
+    pub url: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Preview {
+    pub url: String,
+    pub up: bool,
+}
+
+/// One task, everything `ls`, `reap` and a page need. `format: 1`.
+#[derive(Debug, Clone, Serialize)]
+pub struct Row {
+    pub project: String,
+    pub task: String,
+    pub worktree: String,
+    pub branch: Option<String>,
+    pub head: String,
+    pub base: Option<String>,
+    pub dirty: bool,
+    pub ahead: Option<u32>,
+    pub behind: Option<u32>,
+    pub unpushed: bool,
+    pub state: State,
+    pub pr: Option<PrRef>,
+    pub flags: Vec<String>,
+    pub preview: Option<Preview>,
+    /// Days since the last commit on the branch.
+    pub quiet_days: Option<u64>,
+    /// From the user's `annotate` command, when configured.
+    pub annotation: Option<String>,
+    /// A multiplexer plugin would fill this; nothing does in v1.
+    pub agent: Option<String>,
+}
+
+pub const QUIET_AFTER_DAYS: u64 = 14;
+
+pub struct Options {
+    pub fetch: bool,
+}
+
+pub fn scan(paths: &Paths, projects: &[Project], opts: &Options) -> Result<Vec<Row>> {
+    let stacks = paths.stacks_dir();
+    let mut rows = Vec::new();
+    for project in projects {
+        let bare = project.bare();
+        let has_origin = git::has_remote(&bare, "origin");
+        let default =
+            git::remote_default_branch(&bare).or_else(|| git::local_default_branch(&bare));
+        if opts.fetch && has_origin {
+            if let Some(d) = &default {
+                if let Err(e) = git::run(&bare, &["fetch", "-q", "origin", d]) {
+                    ui::note(format!("{}: fetch failed ({e})", project.name));
+                }
+            }
+        }
+        let base = default.map(|d| {
+            let remote = format!("origin/{d}");
+            if has_origin && git::commit_exists(&bare, &remote) {
+                remote
+            } else {
+                d
+            }
+        });
+        let forge = forge::select(&paths.user.forge, &project.main_dir())?;
+        let (prs, forge_ok) = match forge.prs(&project.main_dir()) {
+            Ok(prs) => (prs, forge.name() != "none"),
+            Err(e) => {
+                ui::note(format!(
+                    "{}: {} unavailable ({e:#})",
+                    project.name,
+                    forge.name()
+                ));
+                (Vec::new(), false)
+            }
+        };
+        for task in project.tasks()? {
+            rows.push(row(
+                paths,
+                &task,
+                base.as_deref(),
+                has_origin,
+                &prs,
+                forge_ok,
+                &stacks,
+            )?);
+        }
+    }
+    Ok(rows)
+}
+
+fn row(
+    paths: &Paths,
+    task: &Task,
+    base: Option<&str>,
+    has_origin: bool,
+    prs: &[forge::Pr],
+    forge_ok: bool,
+    stacks: &std::path::Path,
+) -> Result<Row> {
+    let bare = task.project.bare();
+    let branch = git::head_branch(&task.dir);
+    let head = git::probe(&task.dir, &["rev-parse", "HEAD"]).unwrap_or_default();
+    let dirty = git::is_dirty(&task.dir).unwrap_or(false);
+    let counts = base.and_then(|b| git::ahead_behind(&task.dir, b));
+    let ahead = counts.map(|c| c.0);
+    // unpushed: ahead of the remote branch when it has one, else ahead of the base
+    let unpushed = ahead.map(|a| a > 0).unwrap_or(false);
+    let pr = forge::find(prs, branch.as_deref(), &head);
+    let remote_branch = branch.clone().or_else(|| pr.map(|p| p.head_ref.clone()));
+    let unpushed = match &remote_branch {
+        Some(b) if has_origin && git::commit_exists(&bare, &format!("origin/{b}")) => {
+            git::ahead_behind(&task.dir, &format!("origin/{b}"))
+                .map(|c| c.0 > 0)
+                .unwrap_or(true)
+        }
+        _ => unpushed,
+    };
+    let state = match pr.map(|p| p.state) {
+        Some(PrState::Merged) => State::Merged,
+        Some(PrState::Closed) => State::Abandoned,
+        Some(PrState::Open) => State::Review,
+        None if ahead.unwrap_or(0) > 0 || dirty => State::Active,
+        None => State::Empty,
+    };
+    let quiet_days = git::probe(&task.dir, &["log", "-1", "--format=%ct"])
+        .and_then(|t| t.trim().parse::<u64>().ok())
+        .map(|t| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(t);
+            now.saturating_sub(t) / 86_400
+        });
+    let preview = routes::read(stacks, &task.project.name, &task.slug).and_then(|r| {
+        r.preview().map(|(host, port)| Preview {
+            url: router::url(paths, host),
+            up: routes::port_answers(*port),
+        })
+    });
+
+    let mut flags = Vec::new();
+    let reclaimable = matches!(state, State::Merged | State::Abandoned | State::Empty);
+    if reclaimable && !dirty && !unpushed {
+        flags.push("reclaim".to_string());
+    }
+    if unpushed {
+        flags.push("unpushed".to_string());
+    }
+    if dirty {
+        flags.push("dirty".to_string());
+    }
+    if let Some(p) = &preview {
+        if !p.up {
+            flags.push("preview-down".to_string());
+        }
+    }
+    if matches!(state, State::Active | State::Review) && quiet_days.unwrap_or(0) >= QUIET_AFTER_DAYS
+    {
+        flags.push("quiet".to_string());
+    }
+    if branch.is_none() {
+        flags.push("detached".to_string());
+    }
+    if !forge_ok {
+        flags.push("no-github".to_string());
+    }
+    let annotation = annotate(paths, task);
+    Ok(Row {
+        project: task.project.name.clone(),
+        task: task.slug.clone(),
+        worktree: task.dir.to_string_lossy().into_owned(),
+        branch,
+        head,
+        base: base.map(str::to_string),
+        dirty,
+        ahead,
+        behind: counts.map(|c| c.1),
+        unpushed,
+        state,
+        pr: pr.map(|p| PrRef {
+            number: p.number,
+            state: match p.state {
+                PrState::Open => "open",
+                PrState::Merged => "merged",
+                PrState::Closed => "closed",
+            }
+            .to_string(),
+            url: p.url.clone(),
+            title: p.title.clone(),
+        }),
+        flags,
+        preview,
+        quiet_days,
+        annotation,
+        agent: None,
+    })
+}
+
+/// `[ls] annotate = "<command>"`: one line of the user's own per task, run
+/// with `DEV_PROJECT`/`DEV_SLUG`/`DEV_WORKTREE`. The seam a ledger hangs on.
+fn annotate(paths: &Paths, task: &Task) -> Option<String> {
+    let cmd = paths.user.ls.annotate.as_ref()?;
+    let out = Command::new("sh")
+        .args(["-c", cmd])
+        .env("DEV_PROJECT", &task.project.name)
+        .env("DEV_SLUG", &task.slug)
+        .env("DEV_WORKTREE", &task.dir)
+        .current_dir(&task.dir)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().next()?.trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
+/// `[reap] veto = "<command>"`: exit non-zero to keep a row. The seam a
+/// handoff ledger hangs on.
+pub fn vetoed(paths: &Paths, row: &Row) -> Option<String> {
+    let cmd = paths.user.reap.veto.as_ref()?;
+    let out = Command::new("sh")
+        .args(["-c", cmd])
+        .env("DEV_PROJECT", &row.project)
+        .env("DEV_SLUG", &row.task)
+        .env("DEV_WORKTREE", &row.worktree)
+        .env("DEV_STATE", row.state.word())
+        .output()
+        .ok()?;
+    if out.status.success() {
+        return None;
+    }
+    let why = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Some(if why.is_empty() {
+        format!("vetoed by `{cmd}`")
+    } else {
+        why
+    })
+}

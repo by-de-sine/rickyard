@@ -126,3 +126,8 @@ pub fn remote_default_branch(repo: &Path) -> Option<String> {
 pub fn local_default_branch(repo: &Path) -> Option<String> {
     probe(repo, &["symbolic-ref", "--short", "-q", "HEAD"])
 }
+
+/// The first seven characters of a sha, for messages.
+pub fn short(sha: &str) -> &str {
+    &sha[..sha.len().min(7)]
+}

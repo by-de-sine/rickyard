@@ -49,6 +49,8 @@ pub enum Verb {
     Agent(RawArgs),
     /// Copy a file (or stdin) to the terminal clipboard over OSC 52
     Copy(CopyArgs),
+    /// Reclaim finished tasks: merged, abandoned or empty, never dirty or unpushed
+    Reap(ReapArgs),
     /// Record a project's .dev/ directory as trusted to execute
     Trust(TrustArgs),
     /// Print completion candidates, or a shell completion script
@@ -111,9 +113,22 @@ pub struct LsArgs {
     /// Machine-readable output (`format: 1`)
     #[arg(long)]
     pub json: bool,
-    /// Fetch each project's base branch first, so ahead/behind is current
+    /// Skip fetching each project's base branch first (counts may be stale)
     #[arg(long)]
-    pub fetch: bool,
+    pub no_fetch: bool,
+}
+
+#[derive(Args)]
+pub struct ReapArgs {
+    /// Narrow to one project, or one task
+    #[arg(value_name = "NAME", num_args = 0..=2)]
+    pub names: Vec<String>,
+    /// Only show what would be reaped
+    #[arg(long)]
+    pub list: bool,
+    /// Reap without asking per row
+    #[arg(long, short = 'y')]
+    pub yes: bool,
 }
 
 /// Verbs whose line is read raw: names stop at the first option, and
@@ -201,6 +216,7 @@ pub fn run() -> Result<()> {
         Verb::Sh(_) => cmd::sh::run(&paths, &ctx, &rest()),
         Verb::Agent(_) => cmd::agent::run(&paths, &ctx, &rest()),
         Verb::Copy(args) => cmd::copy::run(args),
+        Verb::Reap(args) => cmd::reap::run(&paths, args),
         Verb::Trust(args) => cmd::trust::run(&paths, &ctx, args),
         Verb::Complete(args) => cmd::complete::run(&paths, args),
         Verb::Router(args) => cmd::router::run(&paths, args),

@@ -1,0 +1,219 @@
+//! The forge: one question, "which pull requests does this repository
+//! have, by head branch and head commit". GitHub through `gh` when it is
+//! on `PATH`, else the REST API with `GITHUB_TOKEN` through `curl`; `none`
+//! when there is no forge to ask, which `ls` reports as `no-github`.
+
+use anyhow::{anyhow, Context, Result};
+use serde::Deserialize;
+use std::path::Path;
+use std::process::Command;
+
+use crate::git;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrState {
+    Open,
+    Merged,
+    Closed,
+}
+
+#[derive(Debug, Clone)]
+pub struct Pr {
+    pub number: u64,
+    pub state: PrState,
+    pub url: String,
+    pub head_ref: String,
+    pub head_sha: String,
+    pub title: String,
+}
+
+pub trait Forge {
+    fn name(&self) -> &'static str;
+    /// Every PR the repository has, open or not. `worktree` is any checkout of it.
+    fn prs(&self, worktree: &Path) -> Result<Vec<Pr>>;
+}
+
+pub struct NoForge;
+
+impl Forge for NoForge {
+    fn name(&self) -> &'static str {
+        "none"
+    }
+    fn prs(&self, _worktree: &Path) -> Result<Vec<Pr>> {
+        Ok(Vec::new())
+    }
+}
+
+pub struct GitHub;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GhPr {
+    number: u64,
+    state: String,
+    url: String,
+    head_ref_name: String,
+    head_ref_oid: String,
+    #[serde(default)]
+    title: String,
+}
+
+#[derive(Deserialize)]
+struct RestPr {
+    number: u64,
+    state: String,
+    html_url: String,
+    merged_at: Option<String>,
+    head: RestHead,
+    #[serde(default)]
+    title: String,
+}
+
+#[derive(Deserialize)]
+struct RestHead {
+    #[serde(rename = "ref")]
+    r#ref: String,
+    sha: String,
+}
+
+impl Forge for GitHub {
+    fn name(&self) -> &'static str {
+        "github"
+    }
+
+    fn prs(&self, worktree: &Path) -> Result<Vec<Pr>> {
+        if crate::runtime::on_path("gh") {
+            let out = Command::new("gh")
+                .args([
+                    "pr",
+                    "list",
+                    "--state",
+                    "all",
+                    "--limit",
+                    "200",
+                    "--json",
+                    "number,state,url,headRefName,headRefOid,title",
+                ])
+                .current_dir(worktree)
+                .output()
+                .context("running gh pr list")?;
+            if !out.status.success() {
+                return Err(anyhow!(
+                    "gh pr list failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            let prs: Vec<GhPr> =
+                serde_json::from_slice(&out.stdout).context("parsing gh pr list")?;
+            return Ok(prs
+                .into_iter()
+                .map(|p| Pr {
+                    number: p.number,
+                    state: match p.state.as_str() {
+                        "MERGED" => PrState::Merged,
+                        "CLOSED" => PrState::Closed,
+                        _ => PrState::Open,
+                    },
+                    url: p.url,
+                    head_ref: p.head_ref_name,
+                    head_sha: p.head_ref_oid,
+                    title: p.title,
+                })
+                .collect());
+        }
+        let token = std::env::var("GITHUB_TOKEN")
+            .map_err(|_| anyhow!("neither gh on PATH nor GITHUB_TOKEN set"))?;
+        let (owner, repo) =
+            github_repo(worktree).ok_or_else(|| anyhow!("origin is not a github.com remote"))?;
+        let out = Command::new("curl")
+            .args([
+                "-fsS",
+                "-H",
+                &format!("Authorization: Bearer {token}"),
+                "-H",
+                "Accept: application/vnd.github+json",
+                &format!(
+                    "https://api.github.com/repos/{owner}/{repo}/pulls?state=all&per_page=100"
+                ),
+            ])
+            .output()
+            .context("running curl")?;
+        if !out.status.success() {
+            return Err(anyhow!(
+                "GitHub API request failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        let prs: Vec<RestPr> = serde_json::from_slice(&out.stdout).context("parsing pulls")?;
+        Ok(prs
+            .into_iter()
+            .map(|p| Pr {
+                number: p.number,
+                state: if p.merged_at.is_some() {
+                    PrState::Merged
+                } else if p.state == "closed" {
+                    PrState::Closed
+                } else {
+                    PrState::Open
+                },
+                url: p.html_url,
+                head_ref: p.head.r#ref,
+                head_sha: p.head.sha,
+                title: p.title,
+            })
+            .collect())
+    }
+}
+
+/// `owner/repo` from a github.com origin URL.
+pub fn github_repo(worktree: &Path) -> Option<(String, String)> {
+    let url = git::probe(worktree, &["remote", "get-url", "origin"])?;
+    let rest = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("git@github.com:"))
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
+    let rest = rest.trim_end_matches('/').trim_end_matches(".git");
+    let (owner, repo) = rest.split_once('/')?;
+    Some((owner.to_string(), repo.to_string()))
+}
+
+/// `forge = "auto" | "github" | "none"`; `DEV_FORGE` overrides.
+pub fn select(choice: &str, worktree: &Path) -> Result<Box<dyn Forge>> {
+    let choice = std::env::var("DEV_FORGE").unwrap_or_else(|_| choice.to_string());
+    match choice.as_str() {
+        "none" => Ok(Box::new(NoForge)),
+        "github" => Ok(Box::new(GitHub)),
+        "" | "auto" => {
+            let is_github = github_repo(worktree).is_some();
+            let can_ask =
+                crate::runtime::on_path("gh") || std::env::var_os("GITHUB_TOKEN").is_some();
+            if is_github && can_ask {
+                Ok(Box::new(GitHub))
+            } else {
+                Ok(Box::new(NoForge))
+            }
+        }
+        other => Err(anyhow!("forge = {other:?}; one of auto, github, none")),
+    }
+}
+
+/// The PR for a task: matched by branch, then by head commit, so a
+/// detached worktree still finds its PR. Open beats merged beats closed
+/// when several match.
+pub fn find<'a>(prs: &'a [Pr], branch: Option<&str>, head: &str) -> Option<&'a Pr> {
+    let rank = |p: &Pr| match p.state {
+        PrState::Open => 0,
+        PrState::Merged => 1,
+        PrState::Closed => 2,
+    };
+    let by_branch = branch.and_then(|b| {
+        prs.iter()
+            .filter(|p| p.head_ref == b)
+            .min_by_key(|p| rank(p))
+    });
+    by_branch.or_else(|| {
+        prs.iter()
+            .filter(|p| p.head_sha == head)
+            .min_by_key(|p| rank(p))
+    })
+}

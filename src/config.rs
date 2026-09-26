@@ -36,6 +36,13 @@ pub struct UserConfig {
     pub projects: BTreeMap<String, ProjectConfig>,
     #[serde(default)]
     pub agent: crate::agent::AgentConfig,
+    /// `auto` (default), `github` or `none`.
+    #[serde(default)]
+    pub forge: String,
+    #[serde(default)]
+    pub ls: LsConfig,
+    #[serde(default)]
+    pub reap: ReapConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -54,6 +61,11 @@ pub struct RouterConfig {
     /// Publish app ports on 127.0.0.1 only (the proxy is the way in).
     #[serde(default = "default_true")]
     pub loopback: bool,
+    /// Caddy driver: the Caddyfile to regenerate (default `~/.config/offshoot/Caddyfile`).
+    pub caddyfile: Option<String>,
+    /// Caddy driver: the admin endpoint `caddy reload` talks to.
+    #[serde(default = "default_admin")]
+    pub admin: String,
 }
 
 impl Default for RouterConfig {
@@ -64,6 +76,8 @@ impl Default for RouterConfig {
             listen: default_listen(),
             port: default_port(),
             loopback: true,
+            caddyfile: None,
+            admin: default_admin(),
         }
     }
 }
@@ -82,6 +96,21 @@ fn default_port() -> u16 {
 }
 fn default_true() -> bool {
     true
+}
+fn default_admin() -> String {
+    "localhost:2019".to_string()
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct LsConfig {
+    /// A command whose first stdout line becomes a NOTE column, per task.
+    pub annotate: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct ReapConfig {
+    /// A command run before a row is reaped; non-zero keeps the row.
+    pub veto: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
