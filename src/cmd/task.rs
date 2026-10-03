@@ -132,13 +132,15 @@ fn summary(paths: &Paths, task: &Task, from: &str) -> Result<()> {
     let head = git::head_short(&task.dir)?;
     let stack = match manifest::load(&task.dir)? {
         Some(m) => format!(
-            "{} driver declared in {}/{} (stacks are not in this build yet)",
+            "{} driver ({}/{}); `{BIN} up {} {}` brings it up",
             match m.stack.driver {
                 crate::manifest::Driver::Compose => "compose",
                 crate::manifest::Driver::Script => "script",
             },
             manifest::DIR,
-            manifest::FILE
+            manifest::FILE,
+            task.project.name,
+            task.slug
         ),
         None => format!("none (no {}/{})", manifest::DIR, manifest::FILE),
     };

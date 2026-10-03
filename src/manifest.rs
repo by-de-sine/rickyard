@@ -101,7 +101,7 @@ fn default_step() -> u16 {
     1
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnvSpec {
     /// The task's env file, relative to the worktree.
@@ -116,6 +116,18 @@ pub struct EnvSpec {
 
 fn default_env_file() -> String {
     ".env".to_string()
+}
+
+/// A manifest with no `[env]` section still has an env file: the derived
+/// default would leave `file` empty, which is the worktree itself.
+impl Default for EnvSpec {
+    fn default() -> Self {
+        EnvSpec {
+            file: default_env_file(),
+            template: None,
+            set: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -224,12 +236,25 @@ impl Manifest {
         if previews > 1 {
             bail!("only one [ports] entry may be preview = true");
         }
+        if self.env.file.is_empty() {
+            bail!("[env] file must name a file");
+        }
+        let mut keys: BTreeMap<&str, &str> = BTreeMap::new();
         for (name, spec) in &self.ports {
             if spec.step == 0 {
                 bail!("[ports] {name}: step must be at least 1");
             }
-            if spec.env.is_empty() {
-                bail!("[ports] {name}: env is required");
+            if !is_env_key(&spec.env) {
+                bail!(
+                    "[ports] {name}: env {:?} must be letters, digits and underscores",
+                    spec.env
+                );
+            }
+            if let Some(other) = keys.insert(&spec.env, name) {
+                bail!(
+                    "[ports] {name} and {other} both write {}; one env key per port",
+                    spec.env
+                );
             }
         }
         for (name, host) in &self.hosts {
@@ -238,6 +263,30 @@ impl Manifest {
                     "[hosts] {name} names port {:?}, which [ports] does not define",
                     host.port
                 );
+            }
+            // it becomes part of a DNS label, a route record line and a vhost
+            let ok = host
+                .suffix
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                && !host.suffix.ends_with('-');
+            if !ok {
+                bail!(
+                    "[hosts] {name}: suffix {:?} must be lowercase letters, digits and dashes, \
+                     not ending in one (it is appended to the hostname label)",
+                    host.suffix
+                );
+            }
+        }
+        for step in &self.provision {
+            if let Some(when) = &step.when {
+                if when.stale.len() != 2 {
+                    bail!(
+                        "[[provision]] {:?}: when.stale needs exactly [source, marker], got {:?}",
+                        step.run,
+                        when.stale
+                    );
+                }
             }
         }
         if let Some(ready) = &self.stack.ready {
@@ -258,6 +307,12 @@ impl Manifest {
     pub fn env_file(&self, worktree: &Path) -> PathBuf {
         worktree.join(&self.env.file)
     }
+}
+
+fn is_env_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.starts_with(|c: char| c.is_ascii_digit())
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// `30s`, `5m`, `1h`, or bare seconds.
@@ -290,6 +345,36 @@ mod tests {
         assert_eq!(parse_duration("1h").unwrap().as_secs(), 3600);
         assert_eq!(parse_duration("7").unwrap().as_secs(), 7);
         assert!(parse_duration("soon").is_err());
+    }
+
+    #[test]
+    fn a_manifest_without_an_env_section_still_has_an_env_file() {
+        let m: Manifest = toml::from_str("[stack]\ndriver = \"script\"\n").unwrap();
+        assert_eq!(m.env.file, ".env");
+        assert_eq!(m.env_file(Path::new("/w")), Path::new("/w").join(".env"));
+        let m: Manifest =
+            toml::from_str("[stack]\ndriver = \"script\"\n[env]\nset = { A = \"1\" }\n").unwrap();
+        assert_eq!(m.env.file, ".env");
+    }
+
+    #[test]
+    fn ports_hosts_and_stale_are_checked_before_anything_runs() {
+        let bad = [
+            // two ports, one env key
+            "[ports]\na = { from = 1, env = \"P\" }\nb = { from = 2, env = \"P\" }\n",
+            "[ports]\na = { from = 1, env = \"NOT A KEY\" }\n",
+            "[ports]\na = { from = 1, env = \"A\" }\n[hosts]\nm = { port = \"a\", suffix = \" x\" }\n",
+        ];
+        for extra in bad {
+            let m: Manifest =
+                toml::from_str(&format!("[stack]\ndriver = \"script\"\n{extra}")).unwrap();
+            assert!(m.validate().is_err(), "{extra}");
+        }
+        let m: Manifest = toml::from_str(
+            "[stack]\ncompose = [\"c.yml\"]\n[[provision]]\nrun = \"x\"\nwhen = { stale = [\"only-one\"] }\n",
+        )
+        .unwrap();
+        assert!(m.validate().is_err());
     }
 
     #[test]

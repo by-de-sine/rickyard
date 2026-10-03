@@ -141,7 +141,7 @@ impl Prepared {
             }
         }
         ui::step("allocating ports");
-        let alloc = ports::allocate(
+        let mut alloc = ports::allocate(
             &paths.state,
             &self.task.project,
             &self.task.dir,
@@ -175,6 +175,8 @@ impl Prepared {
                 ));
             }
         }
+        // the claim is in the env file now, where a sibling's scan finds it
+        drop(alloc.guard.take());
         let seeds = secrets::resolve(paths, &self.task.project.name)?;
         if !seeds.is_empty() {
             let entries: Vec<(String, String)> = seeds
@@ -190,7 +192,7 @@ impl Prepared {
         }
         let present = envfile::read(&env_path);
         for need in &self.manifest.needs.env {
-            if !present.contains_key(need) {
+            if present.get(need).is_none_or(|v| v.is_empty()) {
                 ui::note(format!(
                     "this project wants {need} and you have not provided one \
                      ([projects.{}.secrets] {need} = \"env:…\" or \"file:…\" in your config)",
@@ -217,6 +219,10 @@ impl Prepared {
 
     /// Worker side: the whole `up`.
     pub fn up(&self, paths: &Paths) -> Result<()> {
+        // The task's state directory is the mark of a stack that was brought
+        // up and not destroyed, whether or not it publishes a preview; `reap`
+        // reads it to know there is something to take down.
+        std::fs::create_dir_all(paths.task_dir(&self.task.project.name, &self.task.slug))?;
         let (allocated, env) = self.stage(paths)?;
         match self.manifest.stack.driver {
             Driver::Compose => compose::up(self, paths, &allocated, &env)?,

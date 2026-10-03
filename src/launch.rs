@@ -75,19 +75,29 @@ fn pid_alive(pid: u32) -> bool {
 
 /// Alive, and still our worker rather than a reused pid.
 fn worker_alive(pid: u32) -> bool {
+    process_runs(pid, "_worker")
+}
+
+/// Is `pid` alive with `arg` on its command line? A pid read back from a
+/// file may have been reused since, so nothing is signalled on the pid alone.
+pub fn process_runs(pid: u32, arg: &str) -> bool {
     if !pid_alive(pid) {
         return false;
     }
     #[cfg(target_os = "linux")]
     {
         if let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) {
-            return cmdline.windows(7).any(|w| w == b"_worker");
+            return cmdline.split(|&b| b == 0).any(|a| a == arg.as_bytes());
         }
     }
     Command::new("ps")
         .args(["-o", "command=", "-p", &pid.to_string()])
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("_worker"))
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .any(|a| a == arg)
+        })
         .unwrap_or(false)
 }
 
@@ -126,14 +136,15 @@ pub fn spawn_worker(task: &Task, action: &[&str]) -> Result<u32> {
             Ok(())
         });
     }
-    let child = cmd.spawn().context("spawning the launch worker")?;
+    let mut child = cmd.spawn().context("spawning the launch worker")?;
     let pid = child.id();
     let started = Instant::now();
     while read_marker(&task.dir).pid.is_none() {
         if started.elapsed() > Duration::from_secs(10) {
             bail!("the launch worker did not claim {}", run.display());
         }
-        if !pid_alive(pid) && read_marker(&task.dir).pid.is_none() {
+        // try_wait, not a signal: an exited child stays signalable until reaped
+        if matches!(child.try_wait(), Ok(Some(_))) && read_marker(&task.dir).pid.is_none() {
             bail!(
                 "the launch worker exited before claiming {}; see {}",
                 run.display(),
@@ -170,17 +181,25 @@ pub fn watch(task: &Task) -> Result<Outcome> {
     let mut last_step = String::from("starting");
     let mut drawn = false;
     loop {
-        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        // Bytes, decoded lossily: the log is whatever compose and hooks said,
+        // and a read can land in the middle of a character.
+        let bytes = std::fs::read(&log).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
         if let Some(step) = text.lines().rev().find(|l| l.starts_with("==> ")) {
             last_step = step[4..].to_string();
         }
         if !interactive {
-            // No terminal means a file or CI: relay the whole log as it grows.
-            let complete = text[printed..]
-                .rfind('\n')
+            // No terminal means a file or CI: relay the whole log as it grows,
+            // a complete line at a time.
+            if printed > bytes.len() {
+                printed = 0;
+            }
+            let complete = bytes[printed..]
+                .iter()
+                .rposition(|&b| b == b'\n')
                 .map(|i| printed + i + 1)
                 .unwrap_or(printed);
-            eprint!("{}", &text[printed..complete]);
+            eprint!("{}", String::from_utf8_lossy(&bytes[printed..complete]));
             printed = complete;
         }
         let marker = read_marker(worktree);
@@ -261,10 +280,14 @@ pub fn watch(task: &Task) -> Result<Outcome> {
     }
 }
 
-/// Stop a launch in progress (for `down`).
+/// Stop a launch in progress (for `down`): the worker and whatever it is
+/// running. `setsid` made the worker a group leader, so its pid names the
+/// group, and `compose up` or a hook left behind would go on starting
+/// containers after `down` said the task is down.
 pub fn kill(pid: u32) {
-    // SAFETY: TERM to a pid we recorded; a stale pid is guarded by worker_alive.
+    // SAFETY: TERM to the group of a pid we recorded; a stale pid is guarded
+    // by worker_alive.
     unsafe {
-        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
     }
 }

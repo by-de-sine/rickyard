@@ -178,7 +178,8 @@ implementations:
   are a config error under this driver.
 
 Hooks get `<slug>` as their first argument, then the verb's own options, and
-narrate with `==>` like everything else.
+narrate with `==>` like everything else. A hook that is there but not
+executable is named and not run.
 
 ### Ports, env, override
 
@@ -186,9 +187,17 @@ Ports are allocated one slot per task under a lock file per project: slot
 `k` gives every port `from + k*step`. A port is claimed when a sibling
 task's env file carries it or when something really listens on it (a bind,
 because `ss` is Linux-only); a claim of our own is honoured only while the
-sibling scan still says it is ours. The env file is rewritten for only the
-keys the tool owns, through a temp file beside the target, `0600`, atomic
-rename; everything else in it is left alone.
+sibling scan still says it is ours and it really is a slot (a template's
+`PORT=3000` is not). The lock is held until the claim is in the env file.
+The env file is rewritten for only the keys the tool owns, through a temp
+file beside the target, `0600`, atomic rename; everything else in it is left
+alone, and a file that cannot be read is an error, not a rewrite. Values are
+written bare when plain, in single quotes otherwise, so nothing in them is
+interpolated, and always on one line.
+
+What the tool and the stack write into a worktree is the project's to
+ignore: the env file, `log/`, the sources of `[stack] mounts`. Left
+untracked they make every task `dirty`, and a dirty task is never reclaimed.
 
 The host-side compose override is generated per task into the state
 directory and passed as a second `-f`. It holds everything that is "because
@@ -217,7 +226,8 @@ Without a terminal the whole log is relayed as it grows.
 `agent` ask for the state: `running` proceeds; `created` names the
 down-and-up cure (a rootless podman wedge, but the message costs nothing on
 Docker); anything else names `up`. Exec gets `-it` only when there is a
-terminal, so `offshoot sh 404 -- make test > out.txt` works.
+terminal and `-i` alone otherwise, so `offshoot sh 404 -- make test > out.txt`
+and `offshoot sh 404 -- psql < dump.sql` both work.
 
 ### Previews
 
@@ -235,8 +245,12 @@ and a host process alike.
   on a laptop.
 - **caddy**: for a shared box with a real zone under one wildcard DNS
   record. Regenerates a Caddyfile from the records (task vhosts only) and
-  `caddy reload`s it. TLS, auth and whatever else that box serves stay in
-  the box's own Caddy config.
+  `caddy reload`s it; a dead upstream answers the same 503 naming the fixing
+  command. **The reload makes that file the whole configuration of the Caddy
+  at `admin`**, so point it at an instance that serves previews and nothing
+  else: a Caddy that also serves other sites would stop serving them on the
+  first `up`. Sharing one instance (the box's own Caddyfile importing the
+  generated one) is not built yet.
 
 ### Secrets
 
@@ -249,7 +263,8 @@ ROLLBAR_TOKEN = "file:rollbar"        # <config>/secrets/rollbar, or an absolute
 ```
 
 Only names listed there are ever read; the ambient environment is never
-scanned. They are seeded into a task's env file once and never overwritten.
+scanned. They are seeded into a task's env file once and never overwritten
+(a key the template ships empty, `GH_TOKEN=`, counts as not there yet).
 The first seed into a project prints each name and its source and asks once;
 later tasks seed silently. A manifest may say `[needs] env = ["GH_TOKEN"]`
 so the tool can say "this project wants GH_TOKEN and you have not provided
@@ -296,9 +311,10 @@ weeks), `detached`, `no-github`. `reclaim` never with `dirty` or `unpushed`.
 
 `reap` offers only `reclaim`-flagged rows, asks per row (or `--yes`), and
 acts on a row only if the worktree still sits at the HEAD it was scanned at
-and is clean: stack down with volumes first, or nothing; `git worktree
-remove` (which refuses dirty on its own); the branch deleted only when
-merged or empty and kept when closed-not-merged; the route record removed.
+and is clean: stack down with volumes first (when it was ever brought up),
+or nothing; `git worktree remove` (which refuses dirty on its own); the
+branch deleted only when merged or empty and kept when closed-not-merged;
+the route record removed.
 `--list` only looks; one task or one project by name narrows it.
 
 The forge is `auto` (GitHub through `gh` when it is on `PATH`, else the REST
@@ -313,6 +329,13 @@ what direnv and mise do. The first time a project's `.dev/` directory is
 seen, and whenever its content hash changes afterwards, every verb that would
 execute it refuses, prints what changed, and names `offshoot trust`, which
 records the hash in your state directory. `init` from a URL trusts nothing.
+
+The hash covers every file under `.dev/` and, for a symlink, what it
+resolves to (a symlinked directory is walked), so a hook cannot change
+behind an unchanged link. It does not cover what the manifest merely points
+at: the compose files, the env template, the scripts a hook goes on to call.
+Those are the project's code like any other, and they run when you bring the
+stack up.
 
 There is no sandbox in v1. The trust prompt is the boundary.
 
@@ -339,7 +362,7 @@ loopback = true                   # publish app ports on 127.0.0.1 only
 # annotate = "my-ledger note $DEV_PROJECT $DEV_SLUG"   # first stdout line -> a NOTE column
 
 [reap]
-# veto = "my-ledger holds $DEV_PROJECT $DEV_SLUG"       # non-zero keeps the row
+# veto = "my-ledger holds $DEV_PROJECT $DEV_SLUG"       # non-zero keeps the row; also gets $DEV_LIFECYCLE
 ```
 
 Environment overrides, inherited from the original tool name and all, which

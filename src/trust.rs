@@ -20,7 +20,10 @@ use crate::ui::BIN;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub hash: String,
-    /// relative path -> `file:x:<sha256>` (or `-` for not executable, `link:` for symlinks)
+    /// relative path -> `file:x:<sha256>` (or `-` for not executable). A
+    /// symlink is `link:` over its target text *and* what it resolves to, and
+    /// a symlinked directory is walked, so nothing reached through `.dev/`
+    /// can change behind an unchanged hash.
     pub files: BTreeMap<String, String>,
 }
 
@@ -45,7 +48,7 @@ pub enum Status {
 
 pub fn snapshot(dev_dir: &Path) -> Result<Snapshot> {
     let mut files = BTreeMap::new();
-    walk(dev_dir, dev_dir, &mut files)?;
+    walk("", dev_dir, &mut Vec::new(), &mut files)?;
     let mut hasher = Sha256::new();
     for (path, digest) in &files {
         hasher.update(path.as_bytes());
@@ -59,34 +62,76 @@ pub fn snapshot(dev_dir: &Path) -> Result<Snapshot> {
     })
 }
 
-fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, String>) -> Result<()> {
+/// `prefix` is `dir`'s path relative to `.dev/` as the project spells it,
+/// which for a symlinked directory is not where `dir` really is. `stack`
+/// holds the real directories being walked, to refuse a link cycle.
+fn walk(
+    prefix: &str,
+    dir: &Path,
+    stack: &mut Vec<PathBuf>,
+    out: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let real = dir
+        .canonicalize()
+        .with_context(|| format!("resolving {}", dir.display()))?;
+    if stack.contains(&real) {
+        return Err(anyhow!(
+            "{} is a symlink cycle; {BIN} will not hash or execute through it",
+            dir.display()
+        ));
+    }
+    stack.push(real);
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .with_context(|| format!("reading {}", dir.display()))?
         .collect::<std::io::Result<_>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
         let meta = std::fs::symlink_metadata(&path)?;
         if meta.is_dir() {
-            walk(base, &path, out)?;
+            walk(&rel, &path, stack, out)?;
             continue;
         }
-        let rel = path
-            .strip_prefix(base)
-            .expect("walked path is under base")
-            .to_string_lossy()
-            .replace('\\', "/");
-        let (kind, content) = if meta.file_type().is_symlink() {
-            let target = std::fs::read_link(&path)?;
-            ("link", target.to_string_lossy().into_owned().into_bytes())
-        } else {
+        if !meta.file_type().is_symlink() {
             let bytes =
                 std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            ("file", bytes)
-        };
-        let exec = if is_executable(&meta) { "x" } else { "-" };
-        out.insert(rel, format!("{kind}:{exec}:{:x}", Sha256::digest(&content)));
+            let exec = if is_executable(&meta) { "x" } else { "-" };
+            out.insert(rel, format!("file:{exec}:{:x}", Sha256::digest(&bytes)));
+            continue;
+        }
+        // A hook runs whatever the link resolves to, so that is what is
+        // hashed, along with the link text. A link that resolves to nothing
+        // says so in its digest: the day its target appears, the hash changes.
+        let mut content = std::fs::read_link(&path)?
+            .to_string_lossy()
+            .into_owned()
+            .into_bytes();
+        content.push(0);
+        let mut exec = "-";
+        match std::fs::metadata(&path) {
+            Ok(target) if target.is_dir() => {
+                content.extend_from_slice(b"dir");
+                walk(&rel, &path, stack, out)?;
+            }
+            Ok(target) => {
+                content.extend(
+                    std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?,
+                );
+                if is_executable(&target) {
+                    exec = "x";
+                }
+            }
+            Err(_) => content.extend_from_slice(b"missing"),
+        }
+        out.insert(rel, format!("link:{exec}:{:x}", Sha256::digest(&content)));
     }
+    stack.pop();
     Ok(())
 }
 

@@ -2,8 +2,10 @@
 //! declares: slot `k` gives each port `from + k*step`. A port is claimed
 //! when a sibling task's env file carries it, or when something really
 //! listens on it; a claim of our own is honoured only while the sibling
-//! scan still says it is ours. All of it under a lock file per project, so
-//! two tasks coming up together cannot pick the same slot.
+//! scan still says it is ours and it really is a slot (a template's
+//! `PORT=3000` is not). All of it under a lock file per project, held until
+//! the caller has written the claim into the env file, so two tasks coming
+//! up together cannot pick the same slot.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,13 +16,16 @@ use crate::envfile;
 use crate::layout::Project;
 use crate::manifest::{Manifest, PortSpec};
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Allocation {
     pub slot: usize,
     /// port name -> host port
     pub ports: BTreeMap<String, u16>,
     /// Whether these were already in the task's env file.
     pub reused: bool,
+    /// The project's port lock. A sibling only sees this claim once it is in
+    /// the env file, so the caller drops this after writing it, not before.
+    pub guard: Option<std::fs::File>,
 }
 
 /// Every port the manifest declares, for the task at `worktree`.
@@ -35,6 +40,7 @@ pub fn allocate(
             slot: 0,
             ports: BTreeMap::new(),
             reused: false,
+            guard: None,
         });
     }
     let lock_dir = state.join("ports");
@@ -52,13 +58,15 @@ pub fn allocate(
     let claimed = sibling_claims(project, worktree, manifest)?;
     let ours = envfile::read(&manifest.env_file(worktree));
     if let Some(ports) = our_ports(&ours, &manifest.ports) {
-        if ports.values().all(|p| !claimed.contains(p)) {
-            let slot = slot_of(&ports, &manifest.ports).unwrap_or(0);
-            return Ok(Allocation {
-                slot,
-                ports,
-                reused: true,
-            });
+        if let Some(slot) = slot_of(&ports, &manifest.ports) {
+            if ports.values().all(|p| !claimed.contains(p)) {
+                return Ok(Allocation {
+                    slot,
+                    ports,
+                    reused: true,
+                    guard: Some(lock),
+                });
+            }
         }
     }
     for slot in 0..1000usize {
@@ -76,6 +84,7 @@ pub fn allocate(
                 slot,
                 ports: candidate,
                 reused: false,
+                guard: Some(lock),
             });
         }
     }
@@ -87,11 +96,22 @@ fn port_at(spec: &PortSpec, slot: usize) -> Option<u16> {
     (p <= u16::MAX as usize).then_some(p as u16)
 }
 
+/// The one slot every port sits in, or `None` when they are not a slot at
+/// all: below `from`, off the step, or in different slots.
 fn slot_of(ports: &BTreeMap<String, u16>, specs: &BTreeMap<String, PortSpec>) -> Option<usize> {
-    let (name, port) = ports.iter().next()?;
-    let spec = specs.get(name)?;
-    let diff = (*port as usize).checked_sub(spec.from as usize)?;
-    Some(diff / spec.step as usize)
+    let mut slot = None;
+    for (name, port) in ports {
+        let spec = specs.get(name)?;
+        let diff = (*port as usize).checked_sub(spec.from as usize)?;
+        if diff % spec.step as usize != 0 {
+            return None;
+        }
+        let this = diff / spec.step as usize;
+        if *slot.get_or_insert(this) != this {
+            return None;
+        }
+    }
+    slot
 }
 
 fn our_ports(
@@ -137,4 +157,39 @@ fn sibling_claims(
 /// Bind to test, because `ss` is Linux-only.
 pub fn listen_free(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn specs() -> BTreeMap<String, PortSpec> {
+        let spec = |from| PortSpec {
+            from,
+            step: 10,
+            env: String::new(),
+            preview: false,
+            container: None,
+            service: None,
+        };
+        [
+            ("web".to_string(), spec(42010)),
+            ("api".to_string(), spec(42011)),
+        ]
+        .into()
+    }
+
+    fn ports(web: u16, api: u16) -> BTreeMap<String, u16> {
+        [("web".to_string(), web), ("api".to_string(), api)].into()
+    }
+
+    #[test]
+    fn only_a_real_slot_is_ours_to_keep() {
+        assert_eq!(slot_of(&ports(42010, 42011), &specs()), Some(0));
+        assert_eq!(slot_of(&ports(42030, 42031), &specs()), Some(2));
+        // a template's defaults, a port off the step, ports from two slots
+        assert_eq!(slot_of(&ports(3000, 3001), &specs()), None);
+        assert_eq!(slot_of(&ports(42015, 42016), &specs()), None);
+        assert_eq!(slot_of(&ports(42010, 42021), &specs()), None);
+    }
 }

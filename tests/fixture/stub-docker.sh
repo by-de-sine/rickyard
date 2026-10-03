@@ -25,7 +25,7 @@ case "$cmd" in
         for f in $files; do [ -f "$f" ] || { echo "compose file $f missing" >&2; exit 1; }; done
         case "${STUB_UP_MODE:-ok}" in
           die) echo "boom: the stub was told to die" >&2; exit 1;;
-          hang) sleep 3600;;
+          hang) echo $$ > "$d/$project.up.pid"; exec sleep 3600;;
           slow) sleep "${STUB_UP_DELAY:-2}";;
         esac
         for svc in ${STUB_SERVICES:-app}; do

@@ -148,12 +148,13 @@ fn row(
     let bare = task.project.bare();
     let branch = git::head_branch(&task.dir);
     let head = git::probe(&task.dir, &["rev-parse", "HEAD"]).unwrap_or_default();
-    let dirty = git::is_dirty(&task.dir).unwrap_or(false);
+    // What git cannot tell us is never evidence that a task is finished: an
+    // unreadable status is dirty, an uncountable branch is ahead.
+    let dirty = git::is_dirty(&task.dir).unwrap_or(true);
     let counts = base.and_then(|b| git::ahead_behind(&task.dir, b));
     let ahead = counts.map(|c| c.0);
-    // unpushed: ahead of the remote branch when it has one, else ahead of the base
-    let unpushed = ahead.map(|a| a > 0).unwrap_or(false);
     let pr = forge::find(prs, branch.as_deref(), &head);
+    // unpushed: ahead of the remote branch when it has one, else ahead of the base
     let remote_branch = branch.clone().or_else(|| pr.map(|p| p.head_ref.clone()));
     let unpushed = match &remote_branch {
         Some(b) if has_origin && git::commit_exists(&bare, &format!("origin/{b}")) => {
@@ -161,15 +162,9 @@ fn row(
                 .map(|c| c.0 > 0)
                 .unwrap_or(true)
         }
-        _ => unpushed,
+        _ => ahead.is_none_or(|a| a > 0),
     };
-    let state = match pr.map(|p| p.state) {
-        Some(PrState::Merged) => State::Merged,
-        Some(PrState::Closed) => State::Abandoned,
-        Some(PrState::Open) => State::Review,
-        None if ahead.unwrap_or(0) > 0 || dirty => State::Active,
-        None => State::Empty,
-    };
+    let state = classify(pr.map(|p| p.state), ahead, dirty);
     let quiet_days = git::probe(&task.dir, &["log", "-1", "--format=%ct"])
         .and_then(|t| t.trim().parse::<u64>().ok())
         .map(|t| {
@@ -244,6 +239,19 @@ fn row(
     })
 }
 
+/// The lifecycle word, first rule that fits. With no PR, a branch whose
+/// commits could not be counted is `active`, not `empty`: `empty` is
+/// reclaimable, and reclaiming deletes the branch.
+fn classify(pr: Option<PrState>, ahead: Option<u32>, dirty: bool) -> State {
+    match pr {
+        Some(PrState::Merged) => State::Merged,
+        Some(PrState::Closed) => State::Abandoned,
+        Some(PrState::Open) => State::Review,
+        None if ahead.is_none_or(|a| a > 0) || dirty => State::Active,
+        None => State::Empty,
+    }
+}
+
 /// `[ls] annotate = "<command>"`: one line of the user's own per task, run
 /// with `DEV_PROJECT`/`DEV_SLUG`/`DEV_WORKTREE`. The seam a ledger hangs on.
 fn annotate(paths: &Paths, task: &Task) -> Option<String> {
@@ -261,8 +269,11 @@ fn annotate(paths: &Paths, task: &Task) -> Option<String> {
     (!line.is_empty()).then(|| line.to_string())
 }
 
-/// `[reap] veto = "<command>"`: exit non-zero to keep a row. The seam a
-/// handoff ledger hangs on.
+/// `[reap] veto = "<command>"`: exit non-zero to keep a row, run with
+/// `DEV_PROJECT`/`DEV_SLUG`/`DEV_WORKTREE` and the lifecycle word in
+/// `DEV_LIFECYCLE` (not `DEV_STATE`: that is the state directory, and a veto
+/// command that calls this tool must not move it). The seam a handoff ledger
+/// hangs on.
 pub fn vetoed(paths: &Paths, row: &Row) -> Option<String> {
     let cmd = paths.user.reap.veto.as_ref()?;
     let out = Command::new("sh")
@@ -270,7 +281,7 @@ pub fn vetoed(paths: &Paths, row: &Row) -> Option<String> {
         .env("DEV_PROJECT", &row.project)
         .env("DEV_SLUG", &row.task)
         .env("DEV_WORKTREE", &row.worktree)
-        .env("DEV_STATE", row.state.word())
+        .env("DEV_LIFECYCLE", row.state.word())
         .output()
         .ok()?;
     if out.status.success() {
@@ -282,4 +293,24 @@ pub fn vetoed(paths: &Paths, row: &Row) -> Option<String> {
     } else {
         why
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_uncountable_branch_is_never_empty() {
+        assert_eq!(classify(None, Some(0), false), State::Empty);
+        assert_eq!(classify(None, Some(2), false), State::Active);
+        assert_eq!(classify(None, Some(0), true), State::Active);
+        assert_eq!(classify(None, None, false), State::Active);
+        // a PR outranks the counts either way
+        assert_eq!(classify(Some(PrState::Merged), None, false), State::Merged);
+        assert_eq!(
+            classify(Some(PrState::Closed), Some(3), true),
+            State::Abandoned
+        );
+        assert_eq!(classify(Some(PrState::Open), Some(0), false), State::Review);
+    }
 }

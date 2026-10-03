@@ -222,8 +222,20 @@ fn sh_enters_the_app_container_by_state() {
         .assert()
         .success()
         .stdout(contains("alpha-t1.app /app t1 alpha\n").and(contains("alpha/t1\n")));
-    // -it only with a terminal: piped, the exec had none
+    // -it only with a terminal: piped, the exec had none, and -i alone
+    // carries the pipe in
     assert!(!f.calls().contains("exec -it"), "{}", f.calls());
+    assert!(
+        f.calls().contains("docker exec -i -w /app"),
+        "{}",
+        f.calls()
+    );
+    f.cmd()
+        .args(["sh", "alpha", "t1", "--", "cat"])
+        .write_stdin("piped in\n")
+        .assert()
+        .success()
+        .stdout(contains("piped in\n"));
     std::fs::write(f.runtime.join("alpha-t1.app.state"), "created\n").unwrap();
     f.cmd()
         .args(["sh", "alpha", "t1", "--", "true"])
@@ -377,13 +389,112 @@ fn down_stops_a_launch_in_progress() {
         .assert()
         .success()
         .stderr(contains("stopping the launch in progress"));
-    wait_for("worker to die", || {
+    let gone = |pid: i32| {
         std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
             .output()
             .map(|o| !o.status.success())
             .unwrap_or(true)
-    });
+    };
+    wait_for("worker to die", || gone(pid));
+    // and what it was running: a compose up left behind would go on
+    // starting containers after `down` said the task is down
+    let child: i32 = f
+        .read(&f.runtime.join("alpha-t1.up.pid"))
+        .trim()
+        .parse()
+        .unwrap();
+    wait_for("the worker's compose up to die", || gone(child));
+}
+
+#[test]
+fn the_watcher_relays_a_log_that_is_not_utf8() {
+    let f = Fixture::new();
+    let files = compose_files(24110);
+    f.project_with("alpha", &as_refs(&files));
+    let t = f.task("alpha", "t1");
+    // bytes that are no character at all, and a character cut in two by a pause
+    f.write(
+        &t.join(".dev/hooks/pre-up"),
+        "#!/bin/sh\necho '==> before'\nsleep 0.5\nprintf '\\377\\376 caf\\303'\nsleep 0.5\nprintf '\\251\\n'\necho '==> after'\n",
+    );
+    f.cmd().args(["trust", "alpha", "t1"]).assert().success();
+    f.cmd()
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(
+            contains("==> before")
+                .and(contains("café"))
+                .and(contains("==> after"))
+                .and(contains("alpha/t1 is up")),
+        );
+}
+
+#[test]
+fn a_manifest_with_no_env_section_writes_dot_env() {
+    let f = Fixture::new();
+    let files = vec![
+        (
+            ".dev/stack.toml",
+            "[stack]\ndriver = \"script\"\n[ports]\nweb = { from = 24310, env = \"PORT\", preview = true }\n",
+            false,
+        ),
+        (".dev/hooks/up", "#!/bin/sh\ntrue\n", true),
+        (".dev/hooks/down", "#!/bin/sh\ntrue\n", true),
+        // present but not executable: named, not run, not an error
+        (".dev/hooks/post-up", "#!/bin/sh\nexit 1\n", false),
+    ];
+    f.project_with("beta", &files);
+    let t = f.trusted_task("beta", "t1");
+    f.cmd()
+        .args(["up", "beta", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("wrote PORT into .env"));
+    assert_eq!(f.read(&t.join(".env")), "PORT=24310\n");
+    // a second up keeps the slot and rewrites nothing
+    f.cmd()
+        .args(["up", "beta", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("24310 (kept)").and(contains("wrote PORT").not()));
+    f.cmd()
+        .args(["test", "beta", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("no .dev/hooks/test hook"));
+}
+
+#[test]
+fn a_port_in_the_template_is_not_a_claim() {
+    let f = Fixture::new();
+    let files = vec![
+        (
+            ".dev/stack.toml",
+            "[stack]\ndriver = \"script\"\n[ports]\nweb = { from = 24410, step = 10, env = \"PORT\", preview = true }\n[env]\ntemplate = \".env.sample\"\n",
+            false,
+        ),
+        (".env.sample", "PORT=3000\nTOKEN=\n", false),
+        (".dev/hooks/up", "#!/bin/sh\ntrue\n", true),
+        (".dev/hooks/down", "#!/bin/sh\ntrue\n", true),
+    ];
+    f.project_with("beta", &files);
+    let t1 = f.trusted_task("beta", "t1");
+    let t2 = f.trusted_task("beta", "t2");
+    f.write_config("[projects.beta.secrets]\nTOKEN = \"env:FIXTURE_TOKEN\"\n");
+    for t in ["t1", "t2"] {
+        f.cmd()
+            .env("FIXTURE_TOKEN", "tok")
+            .env("DEV_YES", "1")
+            .args(["up", "beta", t])
+            .assert()
+            .success();
+    }
+    // the template's 3000 was never ours; each task got a slot of its own,
+    // and the template's empty placeholder was seeded
+    assert_eq!(f.read(&t1.join(".env")), "PORT=24410\nTOKEN=tok\n");
+    assert_eq!(f.read(&t2.join(".env")), "PORT=24420\nTOKEN=tok\n");
 }
 
 #[test]

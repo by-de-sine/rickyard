@@ -77,10 +77,11 @@ pub fn ensure_running(paths: &Paths) -> Result<()> {
             Ok(())
         });
     }
-    let child = cmd.spawn().context("starting the router")?;
-    std::fs::write(pid_file(paths), child.id().to_string())?;
+    let _ = std::fs::remove_file(pid_file(paths));
+    cmd.spawn().context("starting the router")?;
     let started = Instant::now();
-    while !is_listening(paths) {
+    // listening, and recorded: `stop` right after this must find it
+    while !(is_listening(paths) && pid_file(paths).exists()) {
         if started.elapsed() > Duration::from_secs(5) {
             bail!(
                 "the router did not start on {}:{}; see {}",
@@ -104,12 +105,17 @@ pub fn stop(paths: &Paths) -> Result<bool> {
     let Ok(text) = std::fs::read_to_string(pid_file(paths)) else {
         return Ok(false);
     };
-    let Ok(pid) = text.trim().parse::<i32>() else {
+    let _ = std::fs::remove_file(pid_file(paths));
+    let Ok(pid) = text.trim().parse::<u32>() else {
         return Ok(false);
     };
-    // SAFETY: TERM to the pid we wrote.
-    let rc = unsafe { libc::kill(pid, libc::SIGTERM) };
-    let _ = std::fs::remove_file(pid_file(paths));
+    // The file outlives a reboot and the pid does not: only a process that
+    // is still `offshoot router serve` is ours to stop.
+    if !(crate::launch::process_runs(pid, "router") && crate::launch::process_runs(pid, "serve")) {
+        return Ok(false);
+    }
+    // SAFETY: TERM to the router we started, checked above.
+    let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
     Ok(rc == 0)
 }
 
@@ -117,6 +123,10 @@ pub fn stop(paths: &Paths) -> Result<bool> {
 pub fn serve(paths: &Paths) -> Result<()> {
     let addr = listen_addr(paths)?;
     let listener = TcpListener::bind(addr).with_context(|| format!("binding {addr}"))?;
+    // Recorded by whoever holds the port: of two started at once, the one
+    // that lost the bind never gets here, so `stop` finds the one that serves.
+    std::fs::create_dir_all(&paths.state)?;
+    std::fs::write(pid_file(paths), std::process::id().to_string())?;
     let stacks = paths.stacks_dir();
     let zone = paths.zone_owned();
     let port = paths.user.router.port;
@@ -266,8 +276,16 @@ fn not_found_page(host: &str, zone: &str, port: u16) -> String {
     };
     page(
         "no such preview",
-        &format!("<h1>No preview at <code>{host}</code></h1><p>Nothing has published that hostname. See the <a href=\"{index}\">index</a>.</p>"),
+        &format!("<h1>No preview at <code>{}</code></h1><p>Nothing has published that hostname. See the <a href=\"{index}\">index</a>.</p>", escape(host)),
     )
+}
+
+/// The `Host` header is the client's to choose; it goes into a page as text.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn down_page(record: &routes::Record, port: u16) -> String {
@@ -333,8 +351,11 @@ fn caddyfile(records: &[routes::Record], zone: &str) -> String {
     ));
     for r in records {
         for (host, port) in &r.entries {
+            // A dead upstream is a proxy *error* (nothing answered the dial),
+            // not a response, so it is handled as one. What the app itself
+            // answers, a 503 of its own included, passes through untouched.
             out.push_str(&format!(
-                "{host} {{\n\treverse_proxy 127.0.0.1:{port} {{\n\t\t@down status 502 503\n\t\thandle_response @down {{\n\t\t\trespond \"{p}/{s} is down; bring it back with `{BIN} up {p} {s}`\" 503\n\t\t}}\n\t}}\n}}\n\n",
+                "{host} {{\n\treverse_proxy 127.0.0.1:{port}\n\thandle_errors {{\n\t\t@down expression `{{err.status_code}} in [502, 503, 504]`\n\t\trespond @down \"{p}/{s} is down; bring it back with `{BIN} up {p} {s}`\" 503\n\t}}\n}}\n\n",
                 p = r.project,
                 s = r.slug
             ));
@@ -346,6 +367,7 @@ fn caddyfile(records: &[routes::Record], zone: &str) -> String {
     out
 }
 
+/// One line per preview; a quoted Caddyfile token carries the newlines as they are.
 fn index_text(records: &[routes::Record], zone: &str) -> String {
     let mut lines = vec![format!("previews on *.{zone}")];
     for r in records {
@@ -353,5 +375,20 @@ fn index_text(records: &[routes::Record], zone: &str) -> String {
             lines.push(format!("{}/{}  http://{host}  :{port}", r.project, r.slug));
         }
     }
-    lines.join("\\n")
+    lines.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_host_header_is_text_in_a_page() {
+        let page = not_found_page("<script>x</script>.localhost", "localhost", 7070);
+        assert!(!page.contains("<script>"), "{page}");
+        assert!(
+            page.contains("&lt;script&gt;x&lt;/script&gt;.localhost"),
+            "{page}"
+        );
+    }
 }

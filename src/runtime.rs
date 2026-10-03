@@ -115,6 +115,32 @@ pub fn on_path(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// How an `exec` is wired to the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecIo {
+    /// A person at a terminal: `-it`.
+    Terminal,
+    /// The caller's stdin is a pipe or a file and the command may read it:
+    /// `-i`, no tty, so `sh <task> -- psql < dump.sql` works both ways.
+    Piped,
+    /// Runs to completion with no stdin (provisioning).
+    Batch,
+    /// Started and left running: `-d`.
+    Detached,
+}
+
+impl ExecIo {
+    /// For a verb that hands the user's terminal, or their pipe, to the container.
+    pub fn for_user() -> ExecIo {
+        use std::io::IsTerminal;
+        if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+            ExecIo::Terminal
+        } else {
+            ExecIo::Piped
+        }
+    }
+}
+
 impl Runtime {
     /// The bare CLI with `DOCKER_HOST` applied.
     pub fn cmd(&self) -> Command {
@@ -195,12 +221,11 @@ impl Runtime {
         Some((os.to_string(), arch.to_string()))
     }
 
-    /// `exec [-it] [-d] -w <workdir> [-e k=v…] <id> <argv…>`
+    /// `exec [-it | -i | -d] -w <workdir> [-e k=v…] <id> <argv…>`
     pub fn exec(
         &self,
         id: &str,
-        tty: bool,
-        detach: bool,
+        io: ExecIo,
         workdir: &str,
         env: &[(String, String)],
         argv: &[String],
@@ -210,11 +235,17 @@ impl Runtime {
             c.env("DOCKER_HOST", host);
         }
         c.arg("exec");
-        if tty {
-            c.arg("-it");
-        }
-        if detach {
-            c.arg("-d");
+        match io {
+            ExecIo::Terminal => {
+                c.arg("-it");
+            }
+            ExecIo::Piped => {
+                c.arg("-i");
+            }
+            ExecIo::Detached => {
+                c.arg("-d");
+            }
+            ExecIo::Batch => {}
         }
         c.arg("-w").arg(workdir);
         for (k, v) in env {

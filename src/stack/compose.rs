@@ -10,7 +10,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::config::Paths;
-use crate::runtime::{Kind, Runtime};
+use crate::runtime::{ExecIo, Kind, Runtime};
 use crate::ui::{self, BIN};
 use crate::{http, manifest};
 
@@ -96,8 +96,7 @@ pub fn up(
         let status = runtime
             .exec(
                 &app,
-                false,
-                false,
+                ExecIo::Batch,
                 &p.manifest.stack.workdir,
                 env,
                 &sh_c(&step.run),
@@ -128,8 +127,7 @@ pub fn up(
         let status = runtime
             .exec(
                 &app,
-                false,
-                true,
+                ExecIo::Detached,
                 &p.manifest.stack.workdir,
                 env,
                 &sh_c(&script),

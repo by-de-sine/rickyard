@@ -5,8 +5,9 @@
 
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::git;
 
@@ -125,19 +126,31 @@ impl Forge for GitHub {
             .map_err(|_| anyhow!("neither gh on PATH nor GITHUB_TOKEN set"))?;
         let (owner, repo) =
             github_repo(worktree).ok_or_else(|| anyhow!("origin is not a github.com remote"))?;
-        let out = Command::new("curl")
+        // The token goes in on stdin (`-H @-`), never on the command line,
+        // where `ps` would show it to every user of the machine.
+        let mut child = Command::new("curl")
             .args([
                 "-fsS",
                 "-H",
-                &format!("Authorization: Bearer {token}"),
+                "@-",
                 "-H",
                 "Accept: application/vnd.github+json",
                 &format!(
                     "https://api.github.com/repos/{owner}/{repo}/pulls?state=all&per_page=100"
                 ),
             ])
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .context("running curl")?;
+        child
+            .stdin
+            .take()
+            .context("curl stdin")?
+            .write_all(format!("Authorization: Bearer {token}\n").as_bytes())
+            .context("handing curl the token")?;
+        let out = child.wait_with_output().context("running curl")?;
         if !out.status.success() {
             return Err(anyhow!(
                 "GitHub API request failed: {}",

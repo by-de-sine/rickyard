@@ -18,7 +18,18 @@ pub fn path(worktree: &std::path::Path, name: &str) -> Option<PathBuf> {
         .join(manifest::DIR)
         .join(manifest::HOOKS)
         .join(name);
-    (p.is_file() && executable(&p)).then_some(p)
+    if !p.is_file() {
+        return None;
+    }
+    if !executable(&p) {
+        // not a hook as far as the lifecycle goes, but never silently
+        ui::note(format!(
+            "{} is not executable, so it is not run (chmod +x, then trust again)",
+            p.display()
+        ));
+        return None;
+    }
+    Some(p)
 }
 
 #[cfg(unix)]

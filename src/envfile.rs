@@ -13,13 +13,13 @@ pub fn read(path: &Path) -> BTreeMap<String, String> {
     };
     for line in text.lines() {
         if let Some((k, v)) = parse_line(line) {
-            out.insert(k.to_string(), v.to_string());
+            out.insert(k.to_string(), v);
         }
     }
     out
 }
 
-fn parse_line(line: &str) -> Option<(&str, &str)> {
+fn parse_line(line: &str) -> Option<(&str, String)> {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
@@ -30,30 +30,37 @@ fn parse_line(line: &str) -> Option<(&str, &str)> {
     if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return None;
     }
-    let v = v.trim();
-    let v = v
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-        .unwrap_or(v);
-    Some((k, v))
+    Some((k, unquote(v.trim())))
 }
 
-/// Write `entries` into `path`. With `only_absent`, a key already present
-/// keeps its value (seed once, never overwrite). Returns the keys written.
+/// Write `entries` into `path`. With `only_absent`, a key that already has a
+/// value keeps it (seed once, never overwrite); a key present but empty, the
+/// placeholder a template ships, counts as absent. Returns the keys written.
+/// A file that exists but cannot be read is an error, never a rewrite.
 pub fn upsert(path: &Path, entries: &[(String, String)], only_absent: bool) -> Result<Vec<String>> {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!(
+                    "reading {} (left as it is rather than rewritten blind)",
+                    path.display()
+                )
+            })
+        }
+    };
     let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
     let mut written = Vec::new();
     for (key, value) in entries {
-        let pos = lines
+        let found = lines
             .iter()
-            .position(|l| parse_line(l).map(|(k, _)| k == key).unwrap_or(false));
-        match pos {
-            Some(i) if only_absent => {
-                let _ = i;
-            }
-            Some(i) => {
+            .enumerate()
+            .find_map(|(i, l)| parse_line(l).and_then(|(k, v)| (k == key).then_some((i, v))));
+        match found {
+            Some((_, old)) if only_absent && !old.is_empty() => {}
+            Some((_, old)) if &old == value => {}
+            Some((i, _)) => {
                 lines[i] = format!("{key}={}", quote(value));
                 written.push(key.clone());
             }
@@ -72,16 +79,60 @@ pub fn upsert(path: &Path, entries: &[(String, String)], only_absent: bool) -> R
     Ok(written)
 }
 
+/// One line, whatever the value holds, in the dialect compose, dotenv and a
+/// shell all read the same way: bare when it is plain, single quotes
+/// (literal: no `$` interpolation, no escapes) when it is not, and double
+/// quotes with escapes only for what single quotes cannot carry.
 fn quote(value: &str) -> String {
-    if value.is_empty()
-        || value
-            .chars()
-            .any(|c| c.is_whitespace() || c == '#' || c == '"' || c == '\'')
-    {
-        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-    } else {
-        value.to_string()
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !value.is_empty() && value.chars().all(plain) {
+        return value.to_string();
     }
+    if !value.contains(['\'', '\n', '\r']) {
+        return format!("'{value}'");
+    }
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '$' => out.push_str("\\$"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn unquote(v: &str) -> String {
+    if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') {
+        return v[1..v.len() - 1].to_string();
+    }
+    if !(v.len() >= 2 && v.starts_with('"') && v.ends_with('"')) {
+        return v.to_string();
+    }
+    let mut out = String::with_capacity(v.len());
+    let mut chars = v[1..v.len() - 1].chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some(c @ ('\\' | '"' | '$')) => out.push(c),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// Temp file beside the target, `0600`, atomic rename.
@@ -144,5 +195,65 @@ mod tests {
         let path = dir.path().join(".env");
         upsert(&path, &[("X".into(), "a b".into())], false).unwrap();
         assert_eq!(read(&path)["X"], "a b");
+    }
+
+    #[test]
+    fn any_value_stays_on_one_line_and_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        let values = [
+            "plain-1.2:3/4",
+            "",
+            "pa$$word # not a comment",
+            "it's",
+            "-----BEGIN KEY-----\nabc\ndef\n-----END KEY-----",
+            "back\\slash \"quoted\" and 'single'\r\n",
+        ];
+        let entries: Vec<(String, String)> = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (format!("K{i}"), v.to_string()))
+            .collect();
+        upsert(&path, &entries, false).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), values.len(), "{text}");
+        // nothing compose would interpolate: `$` only inside single quotes or escaped
+        assert!(text.contains("K2='pa$$word # not a comment'"), "{text}");
+        let back = read(&path);
+        for (k, v) in &entries {
+            assert_eq!(&back[k], v, "{text}");
+        }
+        // unchanged values are not rewritten
+        assert!(upsert(&path, &entries, false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_empty_placeholder_counts_as_absent_when_seeding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        std::fs::write(&path, "TOKEN=\nSET=mine\n").unwrap();
+        let written = upsert(
+            &path,
+            &[
+                ("TOKEN".into(), "t".into()),
+                ("SET".into(), "theirs".into()),
+            ],
+            true,
+        )
+        .unwrap();
+        assert_eq!(written, vec!["TOKEN"]);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "TOKEN=t\nSET=mine\n"
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        std::fs::write(&path, b"KEEP=1\n\xff\xfe\n").unwrap();
+        assert!(upsert(&path, &[("A".into(), "1".into())], false).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"KEEP=1\n\xff\xfe\n");
     }
 }

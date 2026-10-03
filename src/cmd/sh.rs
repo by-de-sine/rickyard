@@ -3,10 +3,10 @@
 //! which. Waits for a launch in progress the same way `up` does instead of
 //! refusing. `container exists` is true in any state, so the state decides:
 //! `running` proceeds; `created` names the down-and-up cure; anything else
-//! names `up`. `-it` only when there is a terminal, so piping works.
+//! names `up`. `-it` only when there is a terminal; `-i` alone otherwise, so
+//! piping works in both directions.
 
 use anyhow::{anyhow, bail, Result};
-use std::io::IsTerminal;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
@@ -15,6 +15,7 @@ use crate::config::Paths;
 use crate::layout::Task;
 use crate::manifest::{self, Driver};
 use crate::resolve::{self, Ctx, ProjectAlone};
+use crate::runtime::ExecIo;
 use crate::stack::{self, compose, hooks};
 use crate::ui::{self, BIN};
 use crate::{launch, trust};
@@ -92,7 +93,6 @@ fn enter_container(p: &stack::Prepared, rest: &[String]) -> Result<()> {
             task.slug
         ),
     }
-    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let argv: Vec<String> = if rest.is_empty() {
         ui::step(format!(
             "shell in {}'s {} container ({})",
@@ -111,7 +111,13 @@ fn enter_container(p: &stack::Prepared, rest: &[String]) -> Result<()> {
     };
     let env = hooks::task_env(p, &Default::default());
     let err = runtime
-        .exec(&id, tty, false, &p.manifest.stack.workdir, &env, &argv)
+        .exec(
+            &id,
+            ExecIo::for_user(),
+            &p.manifest.stack.workdir,
+            &env,
+            &argv,
+        )
         .exec();
     Err(anyhow!("running {} exec: {err}", runtime.kind.bin()))
 }

@@ -4,7 +4,6 @@
 //! (`agent 404 --resume`).
 
 use anyhow::{anyhow, bail, Result};
-use std::io::IsTerminal;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
@@ -14,6 +13,7 @@ use crate::config::Paths;
 use crate::layout::Task;
 use crate::manifest::{self, Driver};
 use crate::resolve::{self, Ctx, ProjectAlone};
+use crate::runtime::ExecIo;
 use crate::stack::{self, hooks};
 use crate::trust;
 use crate::ui::{self, BIN};
@@ -105,9 +105,14 @@ fn in_container(
         agent.command.clone(),
     ];
     argv.extend(rest.iter().cloned());
-    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let err = runtime
-        .exec(&id, tty, false, &p.manifest.stack.workdir, &env, &argv)
+        .exec(
+            &id,
+            ExecIo::for_user(),
+            &p.manifest.stack.workdir,
+            &env,
+            &argv,
+        )
         .exec();
     Err(anyhow!("running {} exec: {err}", runtime.kind.bin()))
 }

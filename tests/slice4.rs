@@ -210,7 +210,7 @@ fn reap_offers_only_reclaim_rows_and_keeps_what_it_should() {
     assert!(!p.join("t-empty").exists());
 
     // the veto seam keeps a row
-    f.write_config("forge = \"github\"\n[reap]\nveto = \"echo still handing this over; test $DEV_SLUG != t-detached\"\n");
+    f.write_config("forge = \"github\"\n[reap]\nveto = \"echo still handing this over; test $DEV_SLUG/$DEV_LIFECYCLE != t-detached/merged\"\n");
     f.cmd().args(["reap", "--yes"]).assert().success().stderr(
         contains("alpha/t-detached kept: still handing this over").and(contains("reclaimed 0")),
     );
@@ -227,6 +227,42 @@ fn reap_offers_only_reclaim_rows_and_keeps_what_it_should() {
         .assert()
         .success()
         .stderr(contains("nothing to reclaim"));
+}
+
+#[test]
+fn reap_takes_down_a_stack_that_publishes_no_preview() {
+    let f = Fixture::new();
+    let files = vec![
+        (
+            ".dev/stack.toml",
+            "[stack]\ncompose = [\"docker-compose.yml\"]\n",
+            false,
+        ),
+        (
+            "docker-compose.yml",
+            "services:\n  app:\n    image: stub\n",
+            false,
+        ),
+        (".gitignore", ".env\nlog/\n", false),
+    ];
+    let p = f.project_with("gamma", &files);
+    f.trusted_task("gamma", "t1");
+    f.write_config("forge = \"none\"\n");
+    f.cmd().args(["up", "gamma", "t1"]).assert().success();
+    assert!(f.runtime.join("gamma-t1.app.state").exists());
+    assert!(
+        !f.state.join("stacks/gamma--t1").exists(),
+        "no preview port"
+    );
+    f.cmd()
+        .args(["reap", "--yes", "gamma", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("compose down -v").and(contains("reclaimed 1")));
+    assert!(!f.runtime.join("gamma-t1.app.state").exists());
+    assert!(f.runtime.join("gamma-t1.volumes-removed").exists());
+    assert!(!p.join("t1").exists());
+    assert!(!f.state.join("tasks/gamma--t1").exists());
 }
 
 #[test]
@@ -262,6 +298,12 @@ fn the_caddy_driver_regenerates_and_reloads() {
     assert!(text.contains("alpha-t1-mail.dev.example.test {"), "{text}");
     assert!(text.contains("reverse_proxy 127.0.0.1:26110"), "{text}");
     assert!(text.contains("`offshoot up alpha t1`"), "{text}");
+    // a dead upstream is a proxy error, so that is where the 503 is said
+    assert!(
+        text.contains("handle_errors {") && !text.contains("handle_response"),
+        "{text}"
+    );
+    assert!(!text.contains("\\n"), "newlines as they are: {text}");
     assert!(text.contains("*.dev.example.test {"), "{text}");
     assert!(f.read(&log).contains(&format!(
         "caddy reload --adapter caddyfile --config {} --address localhost:2019",

@@ -281,6 +281,11 @@ pub fn carry_self(paths: &Paths) -> Result<()> {
     }
     let tmp = dir.join(format!(".{}.{}.tmp", crate::ui::BIN, std::process::id()));
     std::fs::copy(&exe, &tmp)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    }
     std::fs::rename(&tmp, &dest)?;
     std::fs::write(&stamp_path, format!("{want}\n"))?;
     Ok(())

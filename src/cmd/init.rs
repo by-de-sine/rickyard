@@ -4,6 +4,7 @@
 //! Nothing in the clone is trusted.
 
 use anyhow::{anyhow, bail, Result};
+use std::path::PathBuf;
 
 use crate::cli::InitArgs;
 use crate::config::Paths;
@@ -36,12 +37,38 @@ pub fn run(paths: &Paths, args: InitArgs) -> Result<()> {
         );
     }
     std::fs::create_dir_all(&paths.root)?;
+    // All or nothing: a half-laid-out project would be listed as one, and
+    // would make the rerun refuse with "already exists".
+    let (default, main_dir) = match lay_out(&project, &args.url) {
+        Ok(done) => done,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&project.dir);
+            return Err(e);
+        }
+    };
+
+    println!("==> project ready");
+    println!("    project   {name}");
+    println!("    dir       {}", project.dir.display());
+    println!("    main      {} ({default})", main_dir.display());
+    println!("    next      {BIN} task {name} <slug>");
+    if manifest::dev_dir(&main_dir).is_some() {
+        ui::note(format!(
+            "this project ships a {}/ directory; nothing in it runs until you review it \
+             and run `{BIN} trust {name}`",
+            manifest::DIR
+        ));
+    }
+    Ok(())
+}
+
+/// Clone, fetch, check out; returns the default branch and the `main/` worktree.
+fn lay_out(project: &Project, url: &str) -> Result<(String, PathBuf)> {
     let bare = project.bare();
-    ui::step(format!("cloning {} into {}", args.url, bare.display()));
-    git::run_inherit(
-        &paths.root,
-        &["clone", "--bare", &args.url, &bare.to_string_lossy()],
-    )?;
+    ui::step(format!("cloning {url} into {}", bare.display()));
+    // From where the user stands, not from the root: a relative path is theirs.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    git::run_inherit(&cwd, &["clone", "--bare", url, &bare.to_string_lossy()])?;
     std::fs::write(project.dir.join(".git"), "gitdir: ./.bare\n")?;
     git::run(
         &bare,
@@ -58,16 +85,10 @@ pub fn run(paths: &Paths, args: InitArgs) -> Result<()> {
     let default = git::remote_default_branch(&bare)
         .or_else(|| git::local_default_branch(&bare))
         .ok_or_else(|| {
-            anyhow!(
-                "could not tell the default branch of {}; does the remote have any commits?",
-                args.url
-            )
+            anyhow!("could not tell the default branch of {url}; does the remote have any commits?")
         })?;
     if !git::commit_exists(&bare, &format!("refs/heads/{default}")) {
-        bail!(
-            "{} has no commits on {default} yet; push one and rerun",
-            args.url
-        );
+        bail!("{url} has no commits on {default} yet; push one and rerun");
     }
     let main_dir = project.main_dir();
     ui::step(format!(
@@ -87,20 +108,7 @@ pub fn run(paths: &Paths, args: InitArgs) -> Result<()> {
             &default,
         ],
     );
-
-    println!("==> project ready");
-    println!("    project   {name}");
-    println!("    dir       {}", project.dir.display());
-    println!("    main      {} ({default})", main_dir.display());
-    println!("    next      {BIN} task {name} <slug>");
-    if manifest::dev_dir(&main_dir).is_some() {
-        ui::note(format!(
-            "this project ships a {}/ directory; nothing in it runs until you review it \
-             and run `{BIN} trust {name}`",
-            manifest::DIR
-        ));
-    }
-    Ok(())
+    Ok((default, main_dir))
 }
 
 /// `https://host/org/repo.git`, `git@host:org/repo.git`, `/path/to/repo` -> `repo`

@@ -128,12 +128,14 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
         row.task,
         row.state.word()
     ));
-    // stack down with volumes first, or nothing: a route record means the
-    // stack was brought up and not destroyed, and only then is there
-    // anything to take down (which needs the trust record, like any verb
-    // that runs the stack)
-    let published = routes::read(&paths.stacks_dir(), &row.project, &row.task).is_some();
-    if published && manifest::path(&task.dir).is_file() {
+    // stack down with volumes first, or nothing: a route record or the
+    // task's state directory means the stack was brought up and not
+    // destroyed (a stack with no preview port publishes no record), and only
+    // then is there anything to take down (which needs the trust record,
+    // like any verb that runs the stack)
+    let brought_up = routes::read(&paths.stacks_dir(), &row.project, &row.task).is_some()
+        || paths.task_dir(&row.project, &row.task).exists();
+    if brought_up && manifest::path(&task.dir).is_file() {
         let prepared = stack::prepare(paths, &task)?;
         prepared.down(paths, true)?;
     } else if routes::remove(&paths.stacks_dir(), &row.project, &row.task)? {
