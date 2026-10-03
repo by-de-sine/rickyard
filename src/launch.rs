@@ -232,6 +232,11 @@ pub fn watch(task: &Task) -> Result<Outcome> {
         }
         if let Some(pid) = marker.pid {
             if !worker_alive(pid) {
+                // The marker was read before the liveness check: a worker
+                // that finished in between has left its verdict by now.
+                if read_marker(worktree).done.is_some() {
+                    continue;
+                }
                 if drawn {
                     eprint!("\r\x1b[2K");
                 }
