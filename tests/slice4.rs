@@ -263,6 +263,25 @@ fn reap_takes_down_a_stack_that_publishes_no_preview() {
     assert!(f.runtime.join("gamma-t1.volumes-removed").exists());
     assert!(!p.join("t1").exists());
     assert!(!f.state.join("tasks/gamma--t1").exists());
+
+    // "or nothing": a branch that brought its stack up and then deleted its
+    // own manifest cannot be taken down from here, so it is kept, running
+    let t2 = f.trusted_task("gamma", "t2");
+    f.cmd().args(["up", "gamma", "t2"]).assert().success();
+    f.git(&t2, &["rm", "-q", "-r", ".dev"]);
+    f.git(&t2, &["commit", "-q", "-m", "no stack"]);
+    f.git(&t2, &["push", "-q", "origin", "HEAD:main"]);
+    f.cmd()
+        .args(["reap", "--yes", "gamma", "t2"])
+        .assert()
+        .success()
+        .stderr(
+            contains("gamma/t2 kept")
+                .and(contains("no longer in the worktree"))
+                .and(contains("reclaimed 0")),
+        );
+    assert!(t2.join(".git").exists());
+    assert!(f.runtime.join("gamma-t2.app.state").exists());
 }
 
 #[test]

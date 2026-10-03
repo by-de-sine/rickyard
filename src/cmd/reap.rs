@@ -13,7 +13,7 @@ use crate::config::Paths;
 use crate::layout::{self, Project};
 use crate::lifecycle::{self, Row, State};
 use crate::ui::{self, BIN};
-use crate::{git, manifest, router, routes, stack};
+use crate::{git, manifest, routes, stack};
 
 pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
     let (projects, only): (Vec<Project>, Option<String>) = match args.names.as_slice() {
@@ -135,12 +135,22 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
     // like any verb that runs the stack)
     let brought_up = routes::read(&paths.stacks_dir(), &row.project, &row.task).is_some()
         || paths.task_dir(&row.project, &row.task).exists();
-    if brought_up && manifest::path(&task.dir).is_file() {
+    if brought_up {
+        // "or nothing" includes the branch that deleted its own manifest:
+        // without it there is no way to take the stack down from here, and
+        // removing the worktree would leave it running with nothing to name it
+        if !manifest::path(&task.dir).is_file() {
+            bail!(
+                "its stack was brought up and {}/{} is no longer in the worktree to take it \
+                 down with; restore it and `{BIN} down --destroy {} {}`, then reap",
+                manifest::DIR,
+                manifest::FILE,
+                row.project,
+                row.task
+            );
+        }
         let prepared = stack::prepare(paths, &task)?;
         prepared.down(paths, true)?;
-    } else if routes::remove(&paths.stacks_dir(), &row.project, &row.task)? {
-        ui::note("route record removed");
-        router::publish(paths)?;
     }
     git::run(
         &project.bare(),
