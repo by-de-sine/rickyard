@@ -49,6 +49,10 @@ impl Forge for NoForge {
 
 pub struct GitHub;
 
+/// Far past any repository this is meant for; a bound, not a page size.
+const PR_LIMIT: &str = "10000";
+const MAX_PAGES: u32 = 100;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GhPr {
@@ -95,14 +99,22 @@ impl Forge for GitHub {
 
     fn prs(&self, worktree: &Path) -> Result<Vec<Pr>> {
         if crate::runtime::on_path("gh") {
-            let out = Command::new("gh")
+            let mut cmd = Command::new("gh");
+            // named, so that `GH_REPO` cannot answer for another repository
+            if let Some((owner, repo)) = github_repo(worktree) {
+                cmd.env("GH_REPO", format!("{owner}/{repo}"));
+            } else {
+                cmd.env_remove("GH_REPO");
+            }
+            let out = cmd
                 .args([
                     "pr",
                     "list",
                     "--state",
                     "all",
+                    // gh pages through the API until it has this many
                     "--limit",
-                    "200",
+                    PR_LIMIT,
                     "--json",
                     "number,state,url,headRefName,headRefOid,title,isCrossRepository",
                 ])
@@ -138,38 +150,15 @@ impl Forge for GitHub {
             .map_err(|_| anyhow!("neither gh on PATH nor GITHUB_TOKEN set"))?;
         let (owner, repo) =
             github_repo(worktree).ok_or_else(|| anyhow!("origin is not a github.com remote"))?;
-        // The token goes in on stdin (`-H @-`), never on the command line,
-        // where `ps` would show it to every user of the machine.
-        let mut child = Command::new("curl")
-            .args([
-                "-fsS",
-                "-H",
-                "@-",
-                "-H",
-                "Accept: application/vnd.github+json",
-                &format!(
-                    "https://api.github.com/repos/{owner}/{repo}/pulls?state=all&per_page=100"
-                ),
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("running curl")?;
-        child
-            .stdin
-            .take()
-            .context("curl stdin")?
-            .write_all(format!("Authorization: Bearer {token}\n").as_bytes())
-            .context("handing curl the token")?;
-        let out = child.wait_with_output().context("running curl")?;
-        if !out.status.success() {
-            return Err(anyhow!(
-                "GitHub API request failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
+        let mut prs: Vec<RestPr> = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let batch = rest_page(&token, &owner, &repo, page)?;
+            let last = batch.len() < 100;
+            prs.extend(batch);
+            if last {
+                break;
+            }
         }
-        let prs: Vec<RestPr> = serde_json::from_slice(&out.stdout).context("parsing pulls")?;
         let here = format!("{owner}/{repo}");
         Ok(prs
             .into_iter()
@@ -194,6 +183,42 @@ impl Forge for GitHub {
             })
             .collect())
     }
+}
+
+/// One page of the REST list.
+fn rest_page(token: &str, owner: &str, repo: &str, page: u32) -> Result<Vec<RestPr>> {
+    // The token goes in on stdin (`-H @-`), never on the command line,
+    // where `ps` would show it to every user of the machine.
+    let mut child = Command::new("curl")
+        .args([
+            "-fsS",
+            "-H",
+            "@-",
+            "-H",
+            "Accept: application/vnd.github+json",
+            &format!(
+                "https://api.github.com/repos/{owner}/{repo}/pulls?state=all&per_page=100&page={page}"
+            ),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("running curl")?;
+    child
+        .stdin
+        .take()
+        .context("curl stdin")?
+        .write_all(format!("Authorization: Bearer {token}\n").as_bytes())
+        .context("handing curl the token")?;
+    let out = child.wait_with_output().context("running curl")?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "GitHub API request failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    serde_json::from_slice(&out.stdout).context("parsing pulls")
 }
 
 /// `owner/repo` from a github.com origin URL.

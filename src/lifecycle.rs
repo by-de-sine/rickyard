@@ -84,6 +84,8 @@ pub const QUIET_AFTER_DAYS: u64 = 14;
 
 pub struct Options {
     pub fetch: bool,
+    /// Run `[ls] annotate`; only a listing shows the note.
+    pub annotate: bool,
 }
 
 pub fn scan(paths: &Paths, projects: &[Project], opts: &Options) -> Result<Vec<Row>> {
@@ -94,11 +96,15 @@ pub fn scan(paths: &Paths, projects: &[Project], opts: &Options) -> Result<Vec<R
         let has_origin = git::has_remote(&bare, "origin");
         let default =
             git::remote_default_branch(&bare).or_else(|| git::local_default_branch(&bare));
+        // Every ref, pruned: "pushed" is judged against what origin has now.
+        let mut stale = false;
         if opts.fetch && has_origin {
-            if let Some(d) = &default {
-                if let Err(e) = git::run(&bare, &["fetch", "-q", "origin", d]) {
-                    ui::note(format!("{}: fetch failed ({e})", project.name));
-                }
+            if let Err(e) = git::run(&bare, &["fetch", "-q", "--prune", "origin"]) {
+                ui::note(format!(
+                    "{}: fetch failed, so nothing here is offered for reclaim ({e})",
+                    project.name
+                ));
+                stale = true;
             }
         }
         let base = default.map(|d| {
@@ -122,7 +128,7 @@ pub fn scan(paths: &Paths, projects: &[Project], opts: &Options) -> Result<Vec<R
             }
         };
         for task in project.tasks()? {
-            rows.push(row(
+            let mut row = row(
                 paths,
                 &task,
                 base.as_deref(),
@@ -130,7 +136,14 @@ pub fn scan(paths: &Paths, projects: &[Project], opts: &Options) -> Result<Vec<R
                 &prs,
                 forge_ok,
                 &stacks,
-            )?);
+            )?;
+            if stale {
+                row.flags.retain(|f| f != "reclaim");
+            }
+            if opts.annotate {
+                row.annotation = annotate(paths, &task);
+            }
+            rows.push(row);
         }
     }
     Ok(rows)
@@ -162,14 +175,18 @@ fn row(
     });
     // unpushed: ahead of the remote branch when it has one, else ahead of the base
     let remote_branch = branch.clone().or_else(|| pr.map(|p| p.head_ref.clone()));
-    let unpushed = match &remote_branch {
-        Some(b) if has_origin && git::commit_exists(&bare, &format!("origin/{b}")) => {
-            git::ahead_behind(&task.dir, &format!("origin/{b}"))
-                .map(|c| c.0 > 0)
-                .unwrap_or(true)
-        }
-        _ => ahead.is_none_or(|a| a > 0),
-    };
+    // what a PR has, the forge has, even once its branch is deleted
+    let in_pr =
+        pr.is_some_and(|p| p.head_sha == head || git::is_ancestor(&bare, &head, &p.head_sha));
+    let unpushed = !in_pr
+        && match &remote_branch {
+            Some(b) if has_origin && git::commit_exists(&bare, &format!("origin/{b}")) => {
+                git::ahead_behind(&task.dir, &format!("origin/{b}"))
+                    .map(|c| c.0 > 0)
+                    .unwrap_or(true)
+            }
+            _ => ahead.is_none_or(|a| a > 0),
+        };
     let state = classify(pr.map(|p| p.state), ahead, dirty);
     let quiet_days = git::probe(&task.dir, &["log", "-1", "--format=%ct"])
         .and_then(|t| t.trim().parse::<u64>().ok())
@@ -213,7 +230,6 @@ fn row(
     if !forge_ok {
         flags.push("no-github".to_string());
     }
-    let annotation = annotate(paths, task);
     Ok(Row {
         project: task.project.name.clone(),
         task: task.slug.clone(),
@@ -240,7 +256,7 @@ fn row(
         flags,
         preview,
         quiet_days,
-        annotation,
+        annotation: None,
         agent: None,
     })
 }
@@ -282,14 +298,18 @@ fn annotate(paths: &Paths, task: &Task) -> Option<String> {
 /// hangs on.
 pub fn vetoed(paths: &Paths, row: &Row) -> Option<String> {
     let cmd = paths.user.reap.veto.as_ref()?;
-    let out = Command::new("sh")
+    let out = match Command::new("sh")
         .args(["-c", cmd])
         .env("DEV_PROJECT", &row.project)
         .env("DEV_SLUG", &row.task)
         .env("DEV_WORKTREE", &row.worktree)
         .env("DEV_LIFECYCLE", row.state.word())
         .output()
-        .ok()?;
+    {
+        Ok(out) => out,
+        // a veto that cannot be asked has not said yes
+        Err(e) => return Some(format!("could not run `{cmd}`: {e}")),
+    };
     if out.status.success() {
         return None;
     }

@@ -76,9 +76,12 @@ pub fn allocate(
             .map(|(name, spec)| port_at(spec, slot).map(|p| (name.clone(), p)))
             .collect::<Option<_>>()
             .ok_or_else(|| anyhow!("port range exhausted at slot {slot}"))?;
-        let free = candidate
-            .values()
-            .all(|p| !claimed.contains(p) && listen_free(*p));
+        // different steps can land two ports of one slot on the same number
+        let distinct = candidate.values().collect::<BTreeSet<_>>().len() == candidate.len();
+        let free = distinct
+            && candidate
+                .values()
+                .all(|p| !claimed.contains(p) && listen_free(*p));
         if free {
             return Ok(Allocation {
                 slot,
@@ -144,10 +147,15 @@ fn sibling_claims(
         if dir.canonicalize().map(|d| d == here).unwrap_or(false) {
             continue;
         }
-        let env = envfile::read(&manifest.env_file(&dir));
-        for spec in manifest.ports.values() {
-            if let Some(p) = env.get(&spec.env).and_then(|v| v.parse::<u16>().ok()) {
-                claimed.insert(p);
+        // by its own manifest, whose branch may name another file or other
+        // keys, and by ours, for a sibling that has none to read
+        let theirs = crate::manifest::load(&dir).ok().flatten();
+        for m in std::iter::once(manifest).chain(theirs.as_ref()) {
+            let env = envfile::read(&m.env_file(&dir));
+            for spec in m.ports.values() {
+                if let Some(p) = env.get(&spec.env).and_then(|v| v.parse::<u16>().ok()) {
+                    claimed.insert(p);
+                }
             }
         }
     }

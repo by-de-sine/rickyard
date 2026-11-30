@@ -16,7 +16,12 @@ pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
     }
     let (names, rest) = cli::split_names(raw);
     let task = resolve::resolve(ctx, &names, "logs", ProjectAlone::OneTaskPrompt)?;
-    if crate::manifest::path(&task.dir).is_file() {
+    // A manifest that does not parse still leaves a launch log worth reading.
+    let manifest = crate::manifest::load(&task.dir);
+    if let Err(e) = &manifest {
+        ui::note(format!("{e:#}; no logs hook, tailing log/*.log"));
+    }
+    if matches!(manifest, Ok(Some(_))) {
         let prepared = stack::prepare(paths, &task)?;
         let env = hooks::task_env(&prepared, &Default::default());
         if let Some(rc) = hooks::exec_replacing(&prepared, "logs", &rest, &env)? {

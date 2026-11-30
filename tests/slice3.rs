@@ -218,20 +218,20 @@ fn copy_emits_osc52() {
     let f = Fixture::new();
     let file = f.tmp.path().join("note.txt");
     std::fs::write(&file, "hello").unwrap();
-    f.cmd()
+    f.detached_cmd()
         .args(["copy", file.to_str().unwrap()])
         .assert()
         .success()
         .stdout("\x1b]52;c;aGVsbG8=\x07")
         .stderr(contains("copied 5 bytes"));
-    f.cmd()
+    f.detached_cmd()
         .args(["copy"])
         .write_stdin("foobar")
         .assert()
         .success()
         .stdout("\x1b]52;c;Zm9vYmFy\x07");
     std::fs::write(&file, vec![b'x'; 80 * 1024]).unwrap();
-    f.cmd()
+    f.detached_cmd()
         .args(["copy", file.to_str().unwrap()])
         .assert()
         .success()

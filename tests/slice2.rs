@@ -855,3 +855,61 @@ fn the_script_driver_hands_the_lifecycle_to_hooks() {
         .stderr(contains("no .dev/hooks/up hook"));
     let _ = Path::new("");
 }
+
+#[test]
+fn two_tasks_that_would_share_a_name_cannot_both_hold_it() {
+    let f = Fixture::new();
+    let files = compose_files(24310);
+    for project in ["a-b", "a"] {
+        f.project_with(project, &as_refs(&files));
+    }
+    f.trusted_task("a-b", "c");
+    f.trusted_task("a", "b-c");
+    f.cmd().args(["up", "a-b", "c"]).assert().success();
+    for verb in ["up", "down", "sh"] {
+        f.cmd()
+            .args([verb, "a", "b-c"])
+            .assert()
+            .failure()
+            .stderr(contains("would share the name a-b-c"));
+    }
+    f.cmd()
+        .args(["down", "--destroy", "a-b", "c"])
+        .assert()
+        .success();
+    f.cmd().args(["up", "a", "b-c"]).assert().success();
+}
+
+#[test]
+fn serve_runs_the_whole_command_and_logs_all_of_it() {
+    let f = Fixture::new();
+    let mut files = compose_files(24350);
+    files[0].1 = files[0].1.replace(
+        "sh -c 'echo serving; sleep 30'",
+        "echo first && echo second",
+    );
+    f.project_with("alpha", &as_refs(&files));
+    let t = f.trusted_task("alpha", "t1");
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    wait_for("both commands in the log", || {
+        f.read(&t.join("log/serve.log")) == "first\nsecond\n"
+    });
+    f.cmd()
+        .args(["sh", "alpha", "t1", "-c", "echo ok"])
+        .assert()
+        .success()
+        .stdout("ok\n");
+}
+
+#[test]
+fn a_relative_root_is_the_one_you_stand_beside() {
+    let f = Fixture::new();
+    let remote = f.make_remote("alpha", "main");
+    f.cmd()
+        .current_dir(f.tmp.path())
+        .env("DEV_SRC", "rel")
+        .args(["init", remote.to_str().unwrap()])
+        .assert()
+        .success();
+    assert!(f.tmp.path().join("rel/alpha/main/README.md").is_file());
+}

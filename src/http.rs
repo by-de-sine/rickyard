@@ -25,10 +25,19 @@ pub fn get_status(
         "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: offshoot\r\n{proto}Connection: close\r\n\r\n"
     );
     stream.write_all(req.as_bytes()).ok()?;
+    // the status line may arrive in pieces
+    let deadline = std::time::Instant::now() + timeout;
+    let mut head = Vec::new();
     let mut buf = [0u8; 512];
-    let n = stream.read(&mut buf).ok()?;
-    let head = String::from_utf8_lossy(&buf[..n]);
-    let mut parts = head.split_whitespace();
+    while !head.contains(&b'\n') && head.len() < 4096 && std::time::Instant::now() < deadline {
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => head.extend_from_slice(&buf[..n]),
+        }
+    }
+    let line = &head[..head.iter().position(|&b| b == b'\n')?];
+    let text = String::from_utf8_lossy(line);
+    let mut parts = text.split_whitespace();
     let _version = parts.next()?;
     parts.next()?.parse().ok()
 }
@@ -39,13 +48,33 @@ pub fn split_url(url: &str) -> Option<(bool, String, u16, String)> {
         Some(rest) => (true, rest),
         None => (false, url.strip_prefix("http://")?),
     };
-    let (hostport, path) = match rest.find('/') {
+    let (hostport, path) = match rest.find(['/', '?']) {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
+    };
+    let path = if path.starts_with('?') {
+        format!("/{path}")
+    } else {
+        path.to_string()
     };
     let (host, port) = match hostport.rsplit_once(':') {
         Some((h, p)) => (h, p.parse().ok()?),
         None => (hostport, if https { 443 } else { 80 }),
     };
-    Some((https, host.to_string(), port, path.to_string()))
+    Some((https, host.to_string(), port, path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_url;
+
+    #[test]
+    fn a_query_is_not_part_of_the_port() {
+        let (https, host, port, path) = split_url("http://127.0.0.1:8080?ready=1").unwrap();
+        assert!(!https);
+        assert_eq!(
+            (host.as_str(), port, path.as_str()),
+            ("127.0.0.1", 8080, "/?ready=1")
+        );
+    }
 }

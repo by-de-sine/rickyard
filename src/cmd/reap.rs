@@ -30,7 +30,11 @@ pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
         ),
         _ => bail!("say `{BIN} reap [<project>] [<task>]`"),
     };
-    let rows = lifecycle::scan(paths, &projects, &lifecycle::Options { fetch: true })?;
+    let options = lifecycle::Options {
+        fetch: true,
+        annotate: false,
+    };
+    let rows = lifecycle::scan(paths, &projects, &options)?;
     let candidates: Vec<&Row> = rows
         .iter()
         .filter(|r| r.flags.iter().any(|f| f == "reclaim"))
@@ -72,6 +76,7 @@ pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
         return Ok(());
     }
     let mut reaped = 0;
+    let mut failed = 0;
     for row in candidates {
         if let Some(why) = lifecycle::vetoed(paths, row) {
             ui::step(format!("{}/{} kept: {why}", row.project, row.task));
@@ -83,10 +88,16 @@ pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
         }
         match reap_one(paths, row) {
             Ok(()) => reaped += 1,
-            Err(e) => ui::step(format!("{}/{} kept: {e:#}", row.project, row.task)),
+            Err(e) => {
+                failed += 1;
+                ui::step(format!("{}/{} not reclaimed: {e:#}", row.project, row.task));
+            }
         }
     }
     ui::step(format!("reclaimed {reaped}"));
+    if failed > 0 {
+        bail!("{failed} could not be reclaimed");
+    }
     Ok(())
 }
 
@@ -111,14 +122,7 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
     let project = layout::project(&paths.root, &row.project).context("project vanished")?;
     let task = project.task(&row.task).context("worktree vanished")?;
     // still what we looked at?
-    let head = git::probe(&task.dir, &["rev-parse", "HEAD"]).unwrap_or_default();
-    if head != row.head {
-        bail!(
-            "HEAD moved since the scan ({} -> {})",
-            git::short(&row.head),
-            git::short(&head)
-        );
-    }
+    unmoved(&task.dir, row)?;
     if git::is_dirty(&task.dir)? {
         bail!("dirty since the scan");
     }
@@ -151,6 +155,8 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
         }
         let prepared = stack::prepare(paths, &task)?;
         prepared.down(paths, true)?;
+        // teardown takes a while, and a detached checkout is clean too
+        unmoved(&task.dir, row).context("its stack is down, and the worktree is kept")?;
     }
     git::run(
         &project.bare(),
@@ -160,7 +166,9 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
     if let Some(branch) = &row.branch {
         match row.state {
             State::Merged | State::Empty => {
-                git::run(&project.bare(), &["branch", "-D", branch])?;
+                delete_branch(&project, branch, &row.head).with_context(|| {
+                    format!("the worktree is removed, but branch {branch} is kept")
+                })?;
                 ui::note(format!("branch {branch} deleted ({})", row.state.word()));
             }
             State::Abandoned => ui::note(format!("branch {branch} kept (closed, not merged)")),
@@ -171,5 +179,39 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
     if dir.exists() {
         let _ = std::fs::remove_dir_all(dir);
     }
+    Ok(())
+}
+
+/// The worktree is on the branch and commit that were scanned.
+fn unmoved(dir: &std::path::Path, row: &Row) -> Result<()> {
+    let head = git::probe(dir, &["rev-parse", "HEAD"]).unwrap_or_default();
+    if head != row.head {
+        bail!(
+            "HEAD moved since the scan ({} -> {})",
+            git::short(&row.head),
+            git::short(&head)
+        );
+    }
+    if git::head_branch(dir) != row.branch {
+        bail!("another branch was checked out since the scan");
+    }
+    Ok(())
+}
+
+/// Delete `branch` only while it still points at `head` and no worktree has
+/// it checked out.
+fn delete_branch(project: &Project, branch: &str, head: &str) -> Result<()> {
+    let bare = project.bare();
+    let full = format!("refs/heads/{branch}");
+    let held = git::run(&bare, &["worktree", "list", "--porcelain"])?;
+    if held.lines().any(|l| l == format!("branch {full}")) {
+        bail!("it is checked out in another worktree");
+    }
+    git::run(&bare, &["update-ref", "-d", &full, head])?;
+    // its upstream settings go with it; there may be none
+    let _ = git::probe(
+        &bare,
+        &["config", "--remove-section", &format!("branch.{branch}")],
+    );
     Ok(())
 }

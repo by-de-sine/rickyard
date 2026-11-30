@@ -71,6 +71,7 @@ pub fn prepare(paths: &Paths, task: &Task) -> Result<Prepared> {
         Driver::Script => None,
     };
     let name = format!("{}-{}", task.project.name, task.slug);
+    refuse_shared_name(paths, task, &name)?;
     let host = router::host(&paths.zone_owned(), &task.project.name, &task.slug, "");
     let url = router::url(paths, &host);
     Ok(Prepared {
@@ -83,7 +84,62 @@ pub fn prepare(paths: &Paths, task: &Task) -> Result<Prepared> {
     })
 }
 
+/// `a-b`/`c` and `a`/`b-c` are both `a-b-c`, one compose project and one
+/// hostname. Whichever was brought up holds it until `down --destroy`.
+fn refuse_shared_name(paths: &Paths, task: &Task, name: &str) -> Result<()> {
+    let Ok(entries) = std::fs::read_dir(paths.state.join("tasks")) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let dir = entry.file_name().to_string_lossy().into_owned();
+        let Some((project, slug)) = dir.split_once("--") else {
+            continue;
+        };
+        if (project, slug) != (task.project.name.as_str(), task.slug.as_str())
+            && format!("{project}-{slug}") == name
+        {
+            bail!(
+                "{} and {project}/{slug} would share the name {name}, which {project}/{slug} \
+                 holds; `{BIN} down --destroy {project} {slug}` frees it, or pick another slug",
+                task.label()
+            );
+        }
+    }
+    Ok(())
+}
+
 impl Prepared {
+    /// Every hostname this stack would publish fits a DNS label and is
+    /// nobody else's.
+    fn check_hosts(&self, paths: &Paths) -> Result<()> {
+        let every_port = self.manifest.ports.keys().map(|n| (n.clone(), 0)).collect();
+        let Some(ours) = self.record(paths, &every_port) else {
+            return Ok(());
+        };
+        let others = routes::list(&paths.stacks_dir());
+        for (host, _) in &ours.entries {
+            let label = host.split('.').next().unwrap_or(host);
+            if label.len() > 63 {
+                bail!(
+                    "{label} is {} characters and a hostname label holds 63; use a shorter slug",
+                    label.len()
+                );
+            }
+            for other in &others {
+                if other.file_name() != ours.file_name()
+                    && other.entries.iter().any(|(h, _)| h == host)
+                {
+                    bail!(
+                        "{host} is already {}/{}'s; pick another slug",
+                        other.project,
+                        other.slug
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn compose_files(&self) -> Vec<PathBuf> {
         self.manifest
             .stack
@@ -219,6 +275,7 @@ impl Prepared {
 
     /// Worker side: the whole `up`.
     pub fn up(&self, paths: &Paths) -> Result<()> {
+        self.check_hosts(paths)?;
         // The task's state directory is the mark of a stack that was brought
         // up and not destroyed, whether or not it publishes a preview; `reap`
         // reads it to know there is something to take down.
@@ -237,7 +294,18 @@ impl Prepared {
                 }
                 router::publish(paths)?;
             }
-            None => ui::note("no preview port declared; nothing to publish"),
+            None => {
+                ui::note("no preview port declared; nothing to publish");
+                // an earlier up may have published one
+                if routes::remove(
+                    &paths.stacks_dir(),
+                    &self.task.project.name,
+                    &self.task.slug,
+                )? {
+                    ui::step("earlier route record removed");
+                    router::publish(paths)?;
+                }
+            }
         }
         if self.manifest.stack.driver == Driver::Compose {
             compose::after_publish(self, paths, &allocated, &env)?;
@@ -250,8 +318,7 @@ impl Prepared {
     pub fn down(&self, paths: &Paths, destroy: bool) -> Result<()> {
         if let Some(pid) = crate::launch::in_progress(&self.task.dir) {
             ui::step(format!("stopping the launch in progress (pid {pid})"));
-            crate::launch::kill(pid);
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::launch::stop(pid)?;
         }
         let (allocated, env) = self.stage_quiet(paths);
         match self.manifest.stack.driver {

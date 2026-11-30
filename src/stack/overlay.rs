@@ -76,7 +76,9 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
     ));
     app_lines.push("    volumes:".to_string());
     for v in &volumes {
-        app_lines.push(format!("      - \"{v}\""));
+        // a JSON string is a YAML one; `$$` is compose's literal dollar
+        let quoted = serde_json::to_string(&v.replace('$', "$$"))?;
+        app_lines.push(format!("      - {quoted}"));
     }
     services.insert(app.clone(), app_lines);
 

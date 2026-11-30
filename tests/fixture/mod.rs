@@ -161,11 +161,32 @@ impl Fixture {
     /// The binary under test with the fixture's environment.
     pub fn cmd(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_offshoot"));
-        c.env_remove("DEV_YES");
+        for name in ["DEV_YES", "DEV_STACKS", "DEV_ZONE", "DEV_FORGE", "TMUX"] {
+            c.env_remove(name);
+        }
         for (k, v) in self.env_pairs() {
             c.env(k, v);
         }
         c
+    }
+
+    /// The binary in a session of its own: no controlling terminal, so
+    /// nothing it says to `/dev/tty` reaches the developer's.
+    pub fn detached_cmd(&self) -> Command {
+        use std::os::unix::process::CommandExt;
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_offshoot"));
+        for (k, v) in self.env_pairs() {
+            c.env(k, v);
+        }
+        c.env_remove("TMUX");
+        // SAFETY: setsid in the child only.
+        unsafe {
+            c.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        Command::from_std(c)
     }
 
     /// Real git in the fixture's environment; panics on failure.
@@ -310,8 +331,10 @@ impl Drop for Fixture {
                             if !text.contains("done=") {
                                 if let Some(pid) = text.lines().find_map(|l| l.strip_prefix("pid="))
                                 {
-                                    let _ =
-                                        std::process::Command::new("kill").arg(pid.trim()).output();
+                                    // the worker leads a group: take its children too
+                                    let _ = std::process::Command::new("kill")
+                                        .args(["-TERM", "--", &format!("-{}", pid.trim())])
+                                        .output();
                                 }
                             }
                         }

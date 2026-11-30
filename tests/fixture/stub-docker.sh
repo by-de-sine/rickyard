@@ -11,18 +11,17 @@ echo "docker $*" >> "$d/calls.log"
 cmd=$1; shift
 case "$cmd" in
   compose)
-    project=""; files=""
+    project=""
     while [ $# -gt 0 ]; do
       case "$1" in
         -p) project=$2; shift 2;;
-        -f) files="$files $2"; shift 2;;
+        -f) [ -f "$2" ] || { echo "compose file $2 missing" >&2; exit 1; }; shift 2;;
         *) break;;
       esac
     done
     sub=$1; shift
     case "$sub" in
       up)
-        for f in $files; do [ -f "$f" ] || { echo "compose file $f missing" >&2; exit 1; }; done
         case "${STUB_UP_MODE:-ok}" in
           die) echo "boom: the stub was told to die" >&2; exit 1;;
           hang) echo $$ > "$d/$project.up.pid"; exec sleep 3600;;
@@ -63,13 +62,13 @@ case "$cmd" in
   image)
     echo "${STUB_PLATFORM:-linux amd64}";;
   exec)
-    detach=0; workdir=""; envs=""
+    detach=0; workdir=""
     while [ $# -gt 0 ]; do
       case "$1" in
         -it|-i|-t) shift;;
         -d) detach=1; shift;;
         -w) workdir=$2; shift 2;;
-        -e) envs="$envs $2"; shift 2;;
+        -e) export "$2"; shift 2;;
         *) break;;
       esac
     done
@@ -78,7 +77,6 @@ case "$cmd" in
     [ "$(cat "$d/$id.state")" = running ] || { echo "container $id is not running" >&2; exit 1; }
     dir=$(cat "$d/$id.dir")
     echo "exec $id: $*" >> "$d/calls.log"
-    for e in $envs; do export "$e"; done
     export STUB_CONTAINER="$id" STUB_WORKDIR="$workdir"
     cd "$dir" || exit 1
     if [ "$detach" = 1 ]; then ( "$@" ) >/dev/null 2>&1 & exit 0; fi

@@ -16,7 +16,7 @@ use crate::layout::Task;
 use crate::manifest::{self, Driver};
 use crate::resolve::{self, Ctx, ProjectAlone};
 use crate::runtime::ExecIo;
-use crate::stack::{self, compose, hooks};
+use crate::stack::{self, hooks};
 use crate::ui::{self, BIN};
 use crate::{launch, trust};
 
@@ -100,8 +100,7 @@ fn enter_container(p: &stack::Prepared, rest: &[String]) -> Result<()> {
         ));
         vec!["sh".to_string()]
     } else if rest[0].starts_with('-') {
-        let mut v = compose::sh_c("");
-        v.pop();
+        let mut v = vec!["sh".to_string()];
         v.extend(rest.iter().cloned());
         v
     } else {

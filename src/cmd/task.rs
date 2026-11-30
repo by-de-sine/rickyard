@@ -4,7 +4,7 @@
 //! scans other projects for a slug, because it can create, and a worktree
 //! created in the wrong project is a branch in the wrong repository.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 
 use crate::cli::TaskArgs;
 use crate::config::Paths;
@@ -96,6 +96,7 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: TaskArgs) -> Result<()> {
         .task(&slug)
         .ok_or_else(|| anyhow!("{} was not created as a worktree", dir.display()))?;
     summary(paths, &task, &from)
+        .with_context(|| format!("the worktree is ready at {}", task.dir.display()))
 }
 
 struct Start {
@@ -192,6 +193,9 @@ fn summary(paths: &Paths, task: &Task, from: &str) -> Result<()> {
     println!("    worktree  {}", task.dir.display());
     println!("    stack     {stack}");
     println!("    trust     {trust}");
-    println!("    next      cd {}", task.dir.display());
+    println!(
+        "    next      cd {}",
+        shell_words::quote(&task.dir.to_string_lossy())
+    );
     Ok(())
 }

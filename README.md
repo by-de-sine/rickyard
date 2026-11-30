@@ -38,6 +38,7 @@ or its pull request. That is the whole tool.
 
 ```sh
 cargo build --release
+install -d ~/.local/bin
 install -m 755 target/release/offshoot ~/.local/bin/
 offshoot complete --shell bash >> ~/.bashrc      # or: --shell zsh
 ```
@@ -111,7 +112,9 @@ default branch local, so no clone-day copy stands in the way.
 
 Lowercase letters, digits, single dashes, not at either end: a slug becomes
 a DNS label, a Compose project name and a directory. Project names follow the
-same rule, because a preview hostname is `<project>-<slug>`.
+same rule, because a preview hostname is `<project>-<slug>`. Two pairs can
+spell one name (`a-b`/`c` and `a`/`b-c`): whichever is brought up holds it,
+and the other is refused until `down --destroy`.
 
 ## The stack
 
@@ -157,6 +160,8 @@ log = "log/dev-server.log"
 ```
 
 Placeholders: `{host}`, `{url}`, `{project}`, `{slug}`, `{port.<name>}`.
+
+`[serve] run` is a shell script, all of it logged.
 
 `up` again (and so `restart`) first stops the `[serve]` process the last one
 started, if the container survived: it and its children carry `OFFSHOOT_SERVE`
@@ -255,8 +260,10 @@ serves anything else replaces its whole configuration**; sharing one instance
 is not supported. `caddy stop --address localhost:2020` stops it, and `up`
 starts it again (nothing starts it at boot).
 
-A dead upstream answers a 503 that names the fixing command, an unknown
-hostname a 404, and the bare zone an index.
+A dead upstream answers a 503 that names the fixing command, and the bare
+zone an index. Behind a proxy an unknown hostname answers a 404; serving
+HTTPS itself there is no catch-all, so that each preview gets a certificate of
+its own, and an unknown hostname fails to connect.
 
 - **On your own machine** (the default): HTTPS on `127.0.0.1`, under
   `*.localhost`, which browsers send to loopback with no DNS. Caddy signs
@@ -342,7 +349,10 @@ and is clean: stack down with volumes first (when it was ever brought up),
 or nothing; `git worktree remove` (which refuses dirty on its own); the
 branch deleted only when merged or empty and kept when closed-not-merged;
 the route record removed.
-`--list` only looks; one task or one project by name narrows it.
+`--list` only looks; one task or one project by name narrows it. `ls` and
+`reap` fetch every ref and prune; when that fetch fails nothing in the project
+is offered for reclaim. `reap` exits non-zero if a row it tried could not be
+reclaimed.
 
 The forge is `auto` (GitHub through `gh` when it is on `PATH`, else the REST
 API with `GITHUB_TOKEN` through `curl`, else none), or `forge = "github"` /

@@ -175,7 +175,17 @@ pub fn host_binary(command: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
         .map(|d| d.join(command))
-        .find(|p| p.is_file())
+        .find(|p| executable(p))
+}
+
+/// A file this user could run; a plain one earlier on `PATH` hides nothing.
+fn executable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: a NUL-terminated path, read only.
+    path.is_file() && unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0
 }
 
 /// A version stamp for a binary: the `versions/<x.y.z>` segment of its real
@@ -264,7 +274,7 @@ pub fn carry(paths: &Paths, agent: &Agent, runtime: &Runtime, container: &str) -
         }
     }
     let dir = carry_dir(paths);
-    std::fs::create_dir_all(&dir)?;
+    let _lock = lock_carry(&dir)?;
     let name = binary
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -292,11 +302,19 @@ pub fn carry(paths: &Paths, agent: &Agent, runtime: &Runtime, container: &str) -
     Ok(Carried::Ready)
 }
 
+/// One writer at a time, so a binary and its version stamp stay a pair.
+fn lock_carry(dir: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(dir)?;
+    let lock = std::fs::File::create(dir.join(".lock"))?;
+    lock.lock().context("locking the carry directory")?;
+    Ok(lock)
+}
+
 /// Also carry this very binary, so `offshoot copy` works from inside.
 pub fn carry_self(paths: &Paths) -> Result<()> {
     let exe = std::env::current_exe()?;
     let dir = carry_dir(paths);
-    std::fs::create_dir_all(&dir)?;
+    let _lock = lock_carry(&dir)?;
     let dest = dir.join(crate::ui::BIN);
     let stamp_path = dir.join(format!("{}.version", crate::ui::BIN));
     let want = format!("{}-{}", env!("CARGO_PKG_VERSION"), stamp(&exe));

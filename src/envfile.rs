@@ -53,15 +53,22 @@ pub fn upsert(path: &Path, entries: &[(String, String)], only_absent: bool) -> R
     let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
     let mut written = Vec::new();
     for (key, value) in entries {
-        let found = lines
+        let at: Vec<usize> = lines
             .iter()
             .enumerate()
-            .find_map(|(i, l)| parse_line(l).and_then(|(k, v)| (k == key).then_some((i, v))));
-        match found {
-            Some((_, old)) if only_absent && !old.is_empty() => {}
-            Some((_, old)) if &old == value => {}
-            Some((i, _)) => {
-                lines[i] = format!("{key}={}", quote(value));
+            .filter(|(_, l)| parse_line(l).is_some_and(|(k, _)| k == key))
+            .map(|(i, _)| i)
+            .collect();
+        // the last assignment is the one that counts
+        let current = at.last().and_then(|&i| parse_line(&lines[i])).map(|p| p.1);
+        match current {
+            Some(old) if only_absent && !old.is_empty() => {}
+            Some(old) if &old == value && at.len() == 1 => {}
+            Some(_) => {
+                lines[at[0]] = format!("{key}={}", quote(value));
+                for &i in at[1..].iter().rev() {
+                    lines.remove(i);
+                }
                 written.push(key.clone());
             }
             None => {
@@ -98,6 +105,7 @@ fn quote(value: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '$' => out.push_str("\\$"),
+            '`' => out.push_str("\\`"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             c => out.push(c),
@@ -124,7 +132,7 @@ fn unquote(v: &str) -> String {
         match chars.next() {
             Some('n') => out.push('\n'),
             Some('r') => out.push('\r'),
-            Some(c @ ('\\' | '"' | '$')) => out.push(c),
+            Some(c @ ('\\' | '"' | '$' | '`')) => out.push(c),
             Some(other) => {
                 out.push('\\');
                 out.push(other);
@@ -168,6 +176,18 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_assignment_of_an_owned_key_agrees_and_backticks_stay_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        std::fs::write(&path, "PORT=1\nKEEP=k\nPORT=2\n").unwrap();
+        upsert(&path, &[("PORT".into(), "3".into())], false).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "PORT=3\nKEEP=k\n");
+        let awkward = "it's `id`";
+        assert_eq!(quote(awkward), "\"it's \\`id\\`\"");
+        assert_eq!(unquote(&quote(awkward)), awkward);
+    }
 
     #[test]
     fn upsert_rewrites_only_owned_keys() {

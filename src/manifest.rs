@@ -257,6 +257,11 @@ impl Manifest {
                 );
             }
         }
+        for key in self.env.set.keys() {
+            if let Some(port) = keys.get(key.as_str()) {
+                bail!("[env] set writes {key}, which carries the allocated port {port}");
+            }
+        }
         for (name, host) in &self.hosts {
             if !self.ports.contains_key(&host.port) {
                 bail!(
@@ -327,8 +332,12 @@ pub fn parse_duration(s: &str) -> Result<std::time::Duration> {
         .with_context(|| format!("not a duration: {s:?}"))?;
     let secs = match unit {
         "s" | "sec" | "" => n,
-        "m" | "min" => n * 60,
-        "h" => n * 3600,
+        "m" | "min" => n
+            .checked_mul(60)
+            .with_context(|| format!("too long: {s:?}"))?,
+        "h" => n
+            .checked_mul(3600)
+            .with_context(|| format!("too long: {s:?}"))?,
         _ => bail!("not a duration: {s:?} (use 30s, 5m, 1h)"),
     };
     Ok(std::time::Duration::from_secs(secs))
@@ -345,6 +354,7 @@ mod tests {
         assert_eq!(parse_duration("1h").unwrap().as_secs(), 3600);
         assert_eq!(parse_duration("7").unwrap().as_secs(), 7);
         assert!(parse_duration("soon").is_err());
+        assert!(parse_duration("18446744073709551615m").is_err());
     }
 
     #[test]
@@ -360,6 +370,8 @@ mod tests {
     #[test]
     fn ports_hosts_and_stale_are_checked_before_anything_runs() {
         let bad = [
+            // a setting over an allocated port
+            "[ports]\na = { from = 1, env = \"P\" }\n[env]\nset = { P = \"1\" }\n",
             // two ports, one env key
             "[ports]\na = { from = 1, env = \"P\" }\nb = { from = 2, env = \"P\" }\n",
             "[ports]\na = { from = 1, env = \"NOT A KEY\" }\n",

@@ -29,6 +29,7 @@ pub fn run(paths: &Paths, args: LsArgs) -> Result<()> {
         &projects,
         &lifecycle::Options {
             fetch: !args.no_fetch,
+            annotate: true,
         },
     )?;
     if args.json {

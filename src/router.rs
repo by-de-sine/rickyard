@@ -154,10 +154,16 @@ fn caddyfile(paths: &Paths, front: Option<SocketAddr>, records: &[routes::Record
             ));
         }
     }
-    out.push_str(&format!(
-        "{} {{\n\trespond \"no such preview; `{BIN} up <project> <task>` publishes one\" 404\n}}\n",
-        site(&format!("*.{zone}"))
-    ));
+    // Only behind a proxy: serving TLS itself, a wildcard site would have
+    // Caddy cover every preview with one wildcard certificate, which a public
+    // zone cannot issue without a DNS challenge and browsers refuse for
+    // `*.localhost`.
+    if front.is_some() {
+        out.push_str(&format!(
+            "{} {{\n\trespond \"no such preview; `{BIN} up <project> <task>` publishes one\" 404\n}}\n",
+            site(&format!("*.{zone}"))
+        ));
+    }
     out
 }
 

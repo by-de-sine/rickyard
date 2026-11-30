@@ -57,6 +57,7 @@ pub fn up(
         let _ = runtime
             .compose(&p.name, &files)
             .arg("down")
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .current_dir(&p.task.dir)
             .status();
         let status = runtime
@@ -139,7 +140,7 @@ pub fn up(
         serve_env.push((SERVE_MARKER.to_string(), p.name.clone()));
         ui::step(format!("serve: {} (log {log})", serve.run));
         let script = format!(
-            "mkdir -p \"$(dirname '{log}')\" && exec {} >'{log}' 2>&1",
+            "mkdir -p \"$(dirname '{log}')\" && exec >'{log}' 2>&1 || exit\n{}",
             serve.run
         );
         let status = runtime

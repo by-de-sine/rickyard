@@ -30,13 +30,17 @@ pub fn run(paths: &Paths, args: InitArgs) -> Result<()> {
         bail!("{name} is reserved for the integration worktree; pick another --name");
     }
     let project = Project::at(&paths.root, &name);
-    if project.dir.exists() {
-        bail!(
+    std::fs::create_dir_all(&paths.root)?;
+    // Claimed here, so that a run which loses a race never reaches the
+    // rollback and removes the winner's project.
+    match std::fs::create_dir(&project.dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => bail!(
             "{} already exists; pick another --name or move it aside",
             project.dir.display()
-        );
+        ),
+        Err(e) => return Err(e.into()),
     }
-    std::fs::create_dir_all(&paths.root)?;
     // All or nothing: a half-laid-out project would be listed as one, and
     // would make the rerun refuse with "already exists".
     let (default, main_dir) = match lay_out(&project, &args.url) {

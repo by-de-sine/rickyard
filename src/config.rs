@@ -161,6 +161,9 @@ pub fn load() -> Result<Paths> {
                 .join("state"),
         },
     };
+    // `git -C` and hooks run elsewhere, so a relative override is pinned here
+    let root = std::path::absolute(&root).context("resolving the project root")?;
+    let state = std::path::absolute(&state).context("resolving the state directory")?;
     let config_dir = config_file
         .parent()
         .map(PathBuf::from)
@@ -177,7 +180,10 @@ impl Paths {
     /// Route records live here; `DEV_STACKS` overrides.
     pub fn stacks_dir(&self) -> PathBuf {
         match std::env::var_os("DEV_STACKS") {
-            Some(p) => PathBuf::from(p),
+            Some(p) => {
+                let p = PathBuf::from(p);
+                std::path::absolute(&p).unwrap_or(p)
+            }
             None => self.state.join("stacks"),
         }
     }

@@ -57,7 +57,7 @@ fn lifecycle_project(f: &Fixture) -> PathBuf {
     f.task("alpha", "t-empty");
     f.write(
         &f.state.join("stacks/alpha--t-empty"),
-        "alpha-t-empty.localhost 26990\n",
+        &format!("alpha-t-empty.localhost {}\n", fixture::free_port()),
     );
     // dirty but otherwise empty
     let t = f.task("alpha", "t-dirty");
@@ -109,12 +109,15 @@ fn a_branch_name_alone_does_not_claim_a_pull_request() {
     f.write_config("forge = \"github\"\n");
     let out = f.cmd().args(["ls", "--json"]).assert().success();
     let doc: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
-    for row in doc["tasks"].as_array().unwrap() {
-        match row["task"].as_str().unwrap() {
-            "behind" => assert_eq!(row["pr"]["number"], 3, "{row}"),
-            _ => assert!(row["pr"].is_null(), "{row}"),
-        }
-    }
+    let rows = doc["tasks"].as_array().unwrap();
+    let row = |slug: &str| {
+        rows.iter()
+            .find(|r| r["task"] == slug)
+            .unwrap_or_else(|| panic!("no row for {slug}: {doc}"))
+    };
+    assert_eq!(row("behind")["pr"]["number"], 3);
+    assert!(row("reused")["pr"].is_null());
+    assert!(row("forked")["pr"].is_null());
 }
 
 #[test]
@@ -322,9 +325,9 @@ fn reap_takes_down_a_stack_that_publishes_no_preview() {
     f.cmd()
         .args(["reap", "--yes", "gamma", "t2"])
         .assert()
-        .success()
+        .failure()
         .stderr(
-            contains("gamma/t2 kept")
+            contains("gamma/t2 not reclaimed")
                 .and(contains("no longer in the worktree"))
                 .and(contains("reclaimed 0")),
         );
@@ -362,7 +365,8 @@ fn the_caddyfile_follows_the_route_records() {
         "{text}"
     );
     assert!(!text.contains("\\n"), "newlines as they are: {text}");
-    assert!(text.contains("*.dev.example.test {"), "{text}");
+    // serving TLS itself: no wildcard site, so each preview gets its own certificate
+    assert!(!text.contains("*.dev.example.test {"), "{text}");
     f.cmd()
         .args(["url", "alpha", "t1"])
         .assert()
@@ -377,4 +381,32 @@ fn the_caddyfile_follows_the_route_records() {
     assert!(String::from_utf8_lossy(&out.get_output().stderr).contains("caddy started"));
     assert!(!f.read(&caddyfile).contains("alpha-t1.dev.example.test"));
     assert_eq!(f.read(&f.caddy_log()).lines().count(), before + 1);
+}
+
+#[test]
+fn a_merged_task_whose_branch_origin_deleted_is_still_reclaimable() {
+    let f = Fixture::new();
+    f.init_project("alpha");
+    let t = f.task("alpha", "squashed");
+    f.write(&t.join("one.txt"), "x\n");
+    f.git(&t, &["add", "."]);
+    f.git(&t, &["commit", "-q", "-m", "one"]);
+    f.git(&t, &["push", "-q", "origin", "squashed"]);
+    let tip = f.git(&t, &["rev-parse", "HEAD"]);
+    f.git(&t, &["push", "-q", "origin", "--delete", "squashed"]);
+    let prs = f.tmp.path().join("prs.json");
+    f.write(
+        &prs,
+        &format!(
+            r#"[{{"number":1,"state":"MERGED","url":"u","headRefName":"squashed","headRefOid":"{tip}","title":"t"}}]"#
+        ),
+    );
+    f.stub_gh(&prs);
+    f.write_config("forge = \"github\"\n");
+    f.cmd()
+        .args(["reap", "--yes"])
+        .assert()
+        .success()
+        .stderr(contains("branch squashed deleted (merged)"));
+    assert!(!t.exists());
 }

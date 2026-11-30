@@ -181,6 +181,8 @@ pub fn watch(task: &Task) -> Result<Outcome> {
     let mut last_step = String::from("starting");
     let mut drawn = false;
     loop {
+        // The verdict is read before the log, so a finished launch's log is whole.
+        let marker = read_marker(worktree);
         // Bytes, decoded lossily: the log is whatever compose and hooks said,
         // and a read can land in the middle of a character.
         let bytes = std::fs::read(&log).unwrap_or_default();
@@ -202,7 +204,6 @@ pub fn watch(task: &Task) -> Result<Outcome> {
             eprint!("{}", String::from_utf8_lossy(&bytes[printed..complete]));
             printed = complete;
         }
-        let marker = read_marker(worktree);
         if let Some(rc) = marker.done {
             if drawn {
                 eprint!("\r\x1b[2K");
@@ -286,13 +287,39 @@ pub fn watch(task: &Task) -> Result<Outcome> {
 }
 
 /// Stop a launch in progress (for `down`): the worker and whatever it is
-/// running. `setsid` made the worker a group leader, so its pid names the
-/// group, and `compose up` or a hook left behind would go on starting
-/// containers after `down` said the task is down.
-pub fn kill(pid: u32) {
+/// running, and wait until they are gone. `setsid` made the worker a group
+/// leader, so its pid names the group, and `compose up` or a hook left behind
+/// would go on starting containers after `down` said the task is down.
+pub fn stop(pid: u32) -> Result<()> {
     // SAFETY: TERM to the group of a pid we recorded; a stale pid is guarded
     // by worker_alive.
     unsafe {
         libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
     }
+    let started = Instant::now();
+    while group_runs(pid) {
+        if started.elapsed() > Duration::from_secs(15) {
+            return Err(anyhow!(
+                "the launch (process group {pid}) is still running after TERM; \
+                 nothing was taken down"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// Any member of the group that is not a zombie.
+fn group_runs(group: u32) -> bool {
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-A", "-o", "pgid=", "-o", "stat="])
+        .output()
+    else {
+        return false;
+    };
+    String::from_utf8_lossy(&out.stdout).lines().any(|l| {
+        let mut it = l.split_whitespace();
+        it.next().and_then(|g| g.parse::<u32>().ok()) == Some(group)
+            && it.next().is_some_and(|s| !s.starts_with('Z'))
+    })
 }
