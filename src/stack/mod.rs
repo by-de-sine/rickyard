@@ -47,7 +47,7 @@ pub struct Prepared {
 /// Trust, manifest, runtime. The refusal for an untrusted `.dev/` is raised
 /// here, before anything project-controlled could run.
 pub fn prepare(paths: &Paths, task: &Task) -> Result<Prepared> {
-    match trust::status(&paths.state, &task.project.name, &task.dir)? {
+    match trust::status(&paths.state, &task.dir)? {
         trust::Status::NoDev => bail!(
             "{} has no {}/ directory, so no stack; add {}/{} to the project",
             task.label(),

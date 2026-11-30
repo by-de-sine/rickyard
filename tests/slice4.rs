@@ -1,6 +1,6 @@
 //! Slice 4: the forge provider through a stub `gh`, lifecycle words and
 //! attention flags, `reap` with its guards and the veto seam, the annotate
-//! seam, and the Caddy router driver through a stub `caddy`.
+//! seam, and the generated Caddyfile.
 
 mod fixture;
 
@@ -67,6 +67,54 @@ fn lifecycle_project(f: &Fixture) -> PathBuf {
     f.stub_gh(&prs_file);
     f.write_config("forge = \"github\"\n[ls]\nannotate = \"echo note-$DEV_SLUG\"\n");
     p
+}
+
+#[test]
+fn a_branch_name_alone_does_not_claim_a_pull_request() {
+    let f = Fixture::new();
+    let p = f.init_project("alpha");
+    // an old PR from a branch called `reused`, whose commits are not here
+    let old = "0123456789012345678901234567890123456789";
+    f.task("alpha", "reused");
+    // a fork's open PR from a branch of the same name as ours
+    f.task("alpha", "forked");
+    // a finished PR that went on past where this worktree stopped
+    let behind = f.task("alpha", "behind");
+    f.write(&behind.join("one.txt"), "x\n");
+    f.git(&behind, &["add", "."]);
+    f.git(&behind, &["commit", "-q", "-m", "one"]);
+    f.write(&behind.join("two.txt"), "x\n");
+    f.git(&behind, &["add", "."]);
+    f.git(&behind, &["commit", "-q", "-m", "two"]);
+    let tip = f.git(&behind, &["rev-parse", "HEAD"]);
+    f.git(&behind, &["push", "-q", "origin", "behind"]);
+    f.git(&behind, &["reset", "-q", "--hard", "HEAD~1"]);
+    assert!(p.join("behind").exists());
+    let pr = |n: u8, state: &str, branch: &str, sha: &str, fork: bool| {
+        format!(
+            r#"{{"number":{n},"state":"{state}","url":"https://example.invalid/pr/{n}","headRefName":"{branch}","headRefOid":"{sha}","title":"t","isCrossRepository":{fork}}}"#
+        )
+    };
+    let prs = f.tmp.path().join("prs.json");
+    f.write(
+        &prs,
+        &format!(
+            "[{},{},{}]",
+            pr(1, "MERGED", "reused", old, false),
+            pr(2, "OPEN", "forked", old, true),
+            pr(3, "MERGED", "behind", &tip, false),
+        ),
+    );
+    f.stub_gh(&prs);
+    f.write_config("forge = \"github\"\n");
+    let out = f.cmd().args(["ls", "--json"]).assert().success();
+    let doc: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    for row in doc["tasks"].as_array().unwrap() {
+        match row["task"].as_str().unwrap() {
+            "behind" => assert_eq!(row["pr"]["number"], 3, "{row}"),
+            _ => assert!(row["pr"].is_null(), "{row}"),
+        }
+    }
 }
 
 #[test]
@@ -285,34 +333,25 @@ fn reap_takes_down_a_stack_that_publishes_no_preview() {
 }
 
 #[test]
-fn the_caddy_driver_regenerates_and_reloads() {
+fn the_caddyfile_follows_the_route_records() {
     let f = Fixture::new();
     let files = compose_files(26110);
     f.project_with("alpha", &as_refs(&files));
     f.trusted_task("alpha", "t1");
     let caddyfile = f.tmp.path().join("Caddyfile");
-    let log = f.tmp.path().join("caddy.log");
-    f.stub(
-        "caddy",
-        &format!("echo \"caddy $*\" >> '{}'\n", log.display()),
-    );
     f.write_config(&format!(
-        "[router]\ndriver = \"caddy\"\nzone = \"dev.example.test\"\ncaddyfile = \"{}\"\nadmin = \"localhost:2019\"\n",
+        "[router]\nzone = \"dev.example.test\"\ncaddyfile = \"{}\"\nhttps_port = 8443\n",
         caddyfile.display()
     ));
     f.cmd()
         .args(["up", "alpha", "t1"])
         .assert()
         .success()
-        .stderr(contains("caddy reloaded from").and(contains("router listening").not()))
         .stdout(contains(
-            "url       http://alpha-t1.dev.example.test (:26110",
+            "url       https://alpha-t1.dev.example.test:8443 (:26110",
         ));
-    assert!(
-        !f.state.join("router.pid").exists(),
-        "no built-in proxy for the caddy driver"
-    );
     let text = f.read(&caddyfile);
+    assert!(text.contains("https_port 8443"), "{text}");
     assert!(text.contains("alpha-t1.dev.example.test {"), "{text}");
     assert!(text.contains("alpha-t1-mail.dev.example.test {"), "{text}");
     assert!(text.contains("reverse_proxy 127.0.0.1:26110"), "{text}");
@@ -324,25 +363,18 @@ fn the_caddy_driver_regenerates_and_reloads() {
     );
     assert!(!text.contains("\\n"), "newlines as they are: {text}");
     assert!(text.contains("*.dev.example.test {"), "{text}");
-    assert!(f.read(&log).contains(&format!(
-        "caddy reload --adapter caddyfile --config {} --address localhost:2019",
-        caddyfile.display()
-    )));
     f.cmd()
         .args(["url", "alpha", "t1"])
         .assert()
         .success()
-        .stdout(contains("http://alpha-t1.dev.example.test\n"));
+        .stdout(contains("https://alpha-t1.dev.example.test:8443\n"));
+    let before = f.read(&f.caddy_log()).lines().count();
     let out = f
         .cmd()
         .args(["down", "--destroy", "alpha", "t1"])
         .assert()
         .success();
-    assert!(String::from_utf8_lossy(&out.get_output().stderr).contains("caddy reloaded"));
+    assert!(String::from_utf8_lossy(&out.get_output().stderr).contains("caddy started"));
     assert!(!f.read(&caddyfile).contains("alpha-t1.dev.example.test"));
-    assert_eq!(
-        f.read(&log).lines().count(),
-        2,
-        "reloaded on publish and on destroy"
-    );
+    assert_eq!(f.read(&f.caddy_log()).lines().count(), before + 1);
 }

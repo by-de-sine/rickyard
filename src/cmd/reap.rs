@@ -131,7 +131,7 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
     // stack down with volumes first, or nothing: a route record or the
     // task's state directory means the stack was brought up and not
     // destroyed (a stack with no preview port publishes no record), and only
-    // then is there anything to take down (which needs the trust record,
+    // then is there anything to take down (which needs the trust approvals,
     // like any verb that runs the stack)
     let brought_up = routes::read(&paths.stacks_dir(), &row.project, &row.task).is_some()
         || paths.task_dir(&row.project, &row.task).exists();

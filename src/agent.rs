@@ -28,7 +28,9 @@ pub const CARRY_MOUNT: &str = "/opt/offshoot/carry";
 pub struct AgentConfig {
     /// `claude` or `codex`: fills in whatever is not set below.
     pub preset: Option<String>,
-    pub command: Option<String>,
+    /// A program and its arguments: a list, or a string split as a shell
+    /// would (the two forms compose's `command` takes).
+    pub command: Option<CommandLine>,
     /// Host paths mounted at the same path in the container; `:ro` allowed.
     pub mounts: Option<Vec<String>>,
     #[serde(default)]
@@ -38,9 +40,35 @@ pub struct AgentConfig {
     pub install: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum CommandLine {
+    Line(String),
+    Words(Vec<String>),
+}
+
+impl CommandLine {
+    /// `(program, arguments)`.
+    fn split(&self) -> Result<(String, Vec<String>)> {
+        let mut words = match self {
+            CommandLine::Line(line) => {
+                shell_words::split(line).with_context(|| format!("[agent] command = {line:?}"))?
+            }
+            CommandLine::Words(words) => words.clone(),
+        };
+        if words.first().is_none_or(|w| w.is_empty()) {
+            bail!("[agent] command names no program");
+        }
+        let program = words.remove(0);
+        Ok((program, words))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Agent {
     pub command: String,
+    /// Before whatever the user typed.
+    pub args: Vec<String>,
     pub mounts: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub carry: bool,
@@ -52,6 +80,7 @@ pub fn resolve(config: &AgentConfig) -> Result<Agent> {
         None => None,
         Some("claude") => Some(Agent {
             command: "claude".to_string(),
+            args: Vec::new(),
             // both ~/.claude and ~/.claude.json, or it re-runs login
             mounts: vec![
                 "~/.claude".to_string(),
@@ -64,6 +93,7 @@ pub fn resolve(config: &AgentConfig) -> Result<Agent> {
         }),
         Some("codex") => Some(Agent {
             command: "codex".to_string(),
+            args: Vec::new(),
             mounts: vec!["~/.codex".to_string(), "~/.gitconfig:ro".to_string()],
             env: BTreeMap::new(),
             carry: true,
@@ -71,17 +101,16 @@ pub fn resolve(config: &AgentConfig) -> Result<Agent> {
         }),
         Some(other) => bail!("[agent] preset = {other:?}; one of claude, codex"),
     };
-    let command = config
-        .command
-        .clone()
-        .or_else(|| preset.as_ref().map(|p| p.command.clone()));
-    let Some(command) = command else {
-        bail!("no agent configured: set [agent] preset = \"claude\" (or \"codex\"), or command = \"…\", in your config");
+    let (command, args) = match (&config.command, &preset) {
+        (Some(line), _) => line.split()?,
+        (None, Some(preset)) => (preset.command.clone(), preset.args.clone()),
+        (None, None) => bail!("no agent configured: set [agent] preset = \"claude\" (or \"codex\"), or command = \"…\", in your config"),
     };
     let mut env = preset.as_ref().map(|p| p.env.clone()).unwrap_or_default();
     env.extend(config.env.clone());
     Ok(Agent {
         command,
+        args,
         mounts: config
             .mounts
             .clone()

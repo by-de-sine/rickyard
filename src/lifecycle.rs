@@ -153,7 +153,13 @@ fn row(
     let dirty = git::is_dirty(&task.dir).unwrap_or(true);
     let counts = base.and_then(|b| git::ahead_behind(&task.dir, b));
     let ahead = counts.map(|c| c.0);
-    let pr = forge::find(prs, branch.as_deref(), &head);
+    // A finished PR is this task's when HEAD is its head, or is a commit of
+    // its own that the PR went on from. A HEAD the base already has proves
+    // nothing: a reused slug starts there.
+    let own_commits = ahead.is_some_and(|a| a > 0);
+    let pr = forge::find(prs, branch.as_deref(), &head, |p| {
+        p.head_sha == head || (own_commits && git::is_ancestor(&bare, &head, &p.head_sha))
+    });
     // unpushed: ahead of the remote branch when it has one, else ahead of the base
     let remote_branch = branch.clone().or_else(|| pr.map(|p| p.head_ref.clone()));
     let unpushed = match &remote_branch {

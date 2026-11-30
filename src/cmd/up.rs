@@ -16,7 +16,7 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: UpArgs) -> Result<()> {
     let prepared = stack::prepare(paths, &task)?;
     let seeds = secrets::resolve(paths, &task.project.name)?;
     secrets::confirm_first(paths, &task.project.name, &seeds)?;
-    router::ensure_running(paths)?;
+    router::publish(paths)?;
     let pid = match launch::in_progress(&task.dir) {
         Some(pid) => {
             ui::step(format!(

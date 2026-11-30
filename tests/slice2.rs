@@ -1,35 +1,18 @@
 //! Slice 2: the stack engine against a stub runtime whose container state
 //! is a file: trust gate, compose lifecycle, ports, env, override, hooks,
-//! the detached launch and its watcher, container entry, routes, the
-//! built-in router, secrets, and the script driver.
+//! the detached launch and its watcher, container entry, routes, Caddy, secrets, and the script driver.
 
 mod fixture;
 
 use fixture::{as_refs, compose_files, Fixture};
 use predicates::prelude::*;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::Path;
 use std::time::Duration;
 
 fn contains(s: &str) -> predicates::str::ContainsPredicate {
     predicate::str::contains(s)
-}
-
-/// `GET path` at the fixture's router with a Host header; `(status, body)`.
-fn http_get(f: &Fixture, host: &str, path: &str) -> (u16, String) {
-    let mut s = TcpStream::connect(("127.0.0.1", f.router_port)).expect("router listening");
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    write!(
-        s,
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
-    let mut out = String::new();
-    s.read_to_string(&mut out).unwrap();
-    let status = out.split_whitespace().nth(1).unwrap().parse().unwrap();
-    let body = out.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
-    (status, body)
 }
 
 /// A one-shot HTTP server on `port` answering 200 with `body`, `n` times.
@@ -98,7 +81,7 @@ fn up_runs_the_compose_lifecycle_in_order() {
         "==> serve:",
         "==> publishing routes",
         "==> hook post-up",
-        "==> alpha/t1 is up at http://alpha-t1.localhost:",
+        "==> alpha/t1 is up at https://alpha-t1.localhost",
     ]
     .iter()
     .map(|s| {
@@ -112,10 +95,7 @@ fn up_runs_the_compose_lifecycle_in_order() {
         "steps out of order:\n{stderr}"
     );
     assert!(stdout.contains("Put the url in the PR body. That is the whole point of it."));
-    assert!(stdout.contains(&format!(
-        "url       http://alpha-t1.localhost:{}",
-        f.router_port
-    )));
+    assert!(stdout.contains("url       https://alpha-t1.localhost "));
 
     // env file: template copied, our keys written, template's stale port overwritten
     let env = f.read(&t.join(".env"));
@@ -498,7 +478,7 @@ fn a_port_in_the_template_is_not_a_claim() {
 }
 
 #[test]
-fn the_router_proxies_publishes_and_answers_for_the_dead() {
+fn up_starts_its_own_caddy_and_reloads_one_that_is_running() {
     let f = Fixture::new();
     let files = compose_files(23710);
     f.project_with("alpha", &as_refs(&files));
@@ -507,48 +487,105 @@ fn the_router_proxies_publishes_and_answers_for_the_dead() {
         .args(["up", "alpha", "t1"])
         .assert()
         .success()
-        .stderr(contains("router listening"));
-    assert!(f.state.join("router.pid").exists());
-
-    let (status, body) = http_get(&f, "localhost", "/");
-    assert_eq!(status, 200);
-    assert!(body.contains("alpha/t1") && body.contains("down"), "{body}");
-    let (status, body) = http_get(&f, "alpha-t1.localhost", "/anything");
-    assert_eq!(status, 503);
-    assert!(body.contains("offshoot up alpha t1"), "{body}");
-    let (status, body) = http_get(&f, "alpha-t1-mail.localhost", "/");
-    assert_eq!(status, 503);
-    assert!(body.contains(":23711") || body.contains("23711"), "{body}");
-    let (status, body) = http_get(&f, "nobody.localhost", "/");
-    assert_eq!(status, 404);
-    assert!(body.contains("nobody.localhost"), "{body}");
-
-    // something answers on the port: the proxy pumps bytes through
-    let server = serve_once(23710, "hello from the app", 2);
-    let (status, body) = http_get(&f, "alpha-t1.localhost", "/x");
-    assert_eq!(status, 200);
-    assert_eq!(body, "hello from the app");
-    let (status, body) = http_get(&f, "ALPHA-T1.localhost:9999", "/x");
-    assert_eq!(
-        status, 200,
-        "host matching is case-insensitive and ignores the port"
+        .stderr(contains("caddy started from"));
+    let log = f.read(&f.caddy_log());
+    assert!(log.contains("caddy start --adapter caddyfile"), "{log}");
+    assert!(!log.contains("reload"), "{log}");
+    let text = f.caddyfile();
+    assert!(
+        text.contains(&format!("admin 127.0.0.1:{}", f.admin_port)),
+        "{text}"
     );
-    assert_eq!(body, "hello from the app");
-    server.join().unwrap();
+    assert!(text.contains("default_bind 127.0.0.1"), "{text}");
+    assert!(text.contains("\nalpha-t1.localhost {"), "{text}");
 
+    let running = TcpListener::bind(("127.0.0.1", f.admin_port)).unwrap();
     f.cmd()
-        .args(["router", "status"])
+        .args(["up", "alpha", "t1"])
         .assert()
         .success()
-        .stdout(contains("router listening").and(contains("alpha-t1.localhost -> :23710")));
+        .stderr(contains("caddy reloaded from"));
+    assert!(f
+        .read(&f.caddy_log())
+        .contains(&format!("--address 127.0.0.1:{}", f.admin_port)));
+    drop(running);
+}
+
+#[test]
+fn a_caddy_that_cannot_start_fails_up_in_the_foreground() {
+    let f = Fixture::new();
+    let files = compose_files(23750);
+    f.project_with("alpha", &as_refs(&files));
+    let t = f.trusted_task("alpha", "t1");
+    f.stub("caddy", "echo 'bind: permission denied' >&2; exit 1\n");
     f.cmd()
-        .args(["router", "stop"])
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("caddy did not start").and(contains("caddy.log")));
+    assert!(!t.join("log/stack-up.run").exists(), "nothing was launched");
+}
+
+#[test]
+fn behind_a_proxy_caddy_serves_plain_http_and_urls_stay_https() {
+    let f = Fixture::new();
+    let files = compose_files(23760);
+    f.project_with("alpha", &as_refs(&files));
+    f.trusted_task("alpha", "t1");
+    f.write_config("[router]\nzone = \"dev.example.test\"\nbehind_proxy = \"127.0.0.1:7070\"\n");
+    f.cmd()
+        .args(["up", "alpha", "t1"])
         .assert()
         .success()
-        .stderr(contains("router stopped"));
-    wait_for("router to stop", || {
-        TcpStream::connect(("127.0.0.1", f.router_port)).is_err()
-    });
+        .stdout(contains(
+            "url       https://alpha-t1.dev.example.test (:23760",
+        ));
+    let text = f.caddyfile();
+    for want in [
+        "auto_https off",
+        "trusted_proxies static private_ranges",
+        "http://alpha-t1.dev.example.test:7070 {",
+        "http://*.dev.example.test:7070 {",
+    ] {
+        assert!(text.contains(want), "missing {want:?} in {text}");
+    }
+}
+
+#[test]
+fn a_second_up_stops_the_server_the_first_one_started() {
+    // the stub runs `exec` on this host, and the marker is found in /proc
+    if !Path::new("/proc/self/environ").exists() {
+        return;
+    }
+    let f = Fixture::new();
+    let mut files = compose_files(23780);
+    files[0].1 = files[0].1.replace(
+        "sh -c 'echo serving; sleep 30'",
+        "sh -c 'echo $$ >> serve.pids; exec sleep 30'",
+    );
+    f.project_with("gamma", &as_refs(&files));
+    let t = f.trusted_task("gamma", "serve");
+    let pids = || -> Vec<String> {
+        f.read(&t.join("serve.pids"))
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    // a killed child nobody has reaped yet is a zombie, not a running server
+    let running = |pid: &str| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    };
+    f.cmd().args(["up", "gamma", "serve"]).assert().success();
+    wait_for("the first server", || pids().len() == 1);
+    f.cmd()
+        .args(["restart", "gamma", "serve"])
+        .assert()
+        .success();
+    wait_for("the second server", || pids().len() == 2);
+    let pids = pids();
+    assert!(!running(&pids[0]), "the first server still runs");
+    assert!(running(&pids[1]), "the second server is not running");
+    let _ = std::process::Command::new("kill").arg(&pids[1]).output();
 }
 
 #[test]
@@ -565,12 +602,12 @@ fn url_reports_one_task_or_every_preview() {
         .stderr(contains("published no preview").and(contains("offshoot up alpha t1")));
     f.cmd().args(["up", "alpha", "t1"]).assert().success();
     f.cmd().args(["up", "alpha", "t2"]).assert().success();
-    let url = format!("http://alpha-t1.localhost:{}", f.router_port);
+    let url = "https://alpha-t1.localhost";
     f.cmd()
         .args(["url", "alpha", "t1"])
         .assert()
         .success()
-        .stdout(contains(&url).and(contains("alpha-t1-mail.localhost")))
+        .stdout(contains(url).and(contains("alpha-t1-mail.localhost")))
         .stderr(contains("down"));
     // zero names in a task means that task; elsewhere, the list
     f.cmd()
@@ -712,7 +749,7 @@ fn test_logs_and_restart_hooks_replace_the_defaults() {
 }
 
 #[test]
-fn the_ready_check_goes_through_the_proxy() {
+fn the_ready_check_asks_the_app_behind_the_preview() {
     let f = Fixture::new();
     let base = 24110;
     let files = compose_files(base);
@@ -728,7 +765,7 @@ fn the_ready_check_goes_through_the_proxy() {
         .args(["up", "alpha", "t1"])
         .assert()
         .failure()
-        .stderr(contains("not trusted").and(contains("modified  stack.toml")));
+        .stderr(contains("not trusted").and(contains("modified  .dev/stack.toml")));
     f.cmd().args(["trust", "alpha", "t1"]).assert().success();
     f.cmd()
         .args(["up", "alpha", "t1"])
@@ -740,10 +777,7 @@ fn the_ready_check_goes_through_the_proxy() {
         .args(["up", "alpha", "t1"])
         .assert()
         .success()
-        .stderr(contains(&format!(
-            "http://alpha-t1.localhost:{}/healthz answered 200",
-            f.router_port
-        )));
+        .stderr(contains("https://alpha-t1.localhost/healthz answered 200"));
     drop(server);
 }
 

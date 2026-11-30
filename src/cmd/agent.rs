@@ -27,9 +27,7 @@ pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
     let task = resolve::resolve(ctx, &names, "agent", ProjectAlone::OneTaskPrompt)?;
     super::sh::wait_for_launch(&task)?;
     if manifest::path(&task.dir).is_file() {
-        if let trust::Status::Untrusted { changes, .. } =
-            trust::status(&paths.state, &task.project.name, &task.dir)?
-        {
+        if let trust::Status::Untrusted { changes, .. } = trust::status(&paths.state, &task.dir)? {
             return Err(trust::refusal(&task, &changes));
         }
         let prepared = stack::prepare(paths, &task)?;
@@ -104,7 +102,7 @@ fn in_container(
         "sh".to_string(),
         agent.command.clone(),
     ];
-    argv.extend(rest.iter().cloned());
+    argv.extend(agent.args.iter().chain(rest).cloned());
     let err = runtime
         .exec(
             &id,
@@ -125,7 +123,8 @@ fn on_host(task: &Task, agent: &agent::Agent, rest: &[String]) -> Result<()> {
         task.dir.display()
     ));
     let mut cmd = Command::new(&agent.command);
-    cmd.args(rest)
+    cmd.args(&agent.args)
+        .args(rest)
         .current_dir(&task.dir)
         .env("DEV_PROJECT", &task.project.name)
         .env("DEV_SLUG", &task.slug)

@@ -119,6 +119,24 @@ pub fn up(
             .log
             .clone()
             .unwrap_or_else(|| "log/serve.log".to_string());
+        // The container may be the one the last `up` started a server in.
+        let marker = format!("{SERVE_MARKER}={}", p.name);
+        let status = runtime
+            .exec(
+                &app,
+                ExecIo::Batch,
+                &p.manifest.stack.workdir,
+                env,
+                &sh_c(&stop_marked(&marker)),
+            )
+            .stdin(Stdio::null())
+            .status()
+            .context("stopping the previous serve")?;
+        if !status.success() {
+            bail!("the previous `{}` would not stop", serve.run);
+        }
+        let mut serve_env = env.to_vec();
+        serve_env.push((SERVE_MARKER.to_string(), p.name.clone()));
         ui::step(format!("serve: {} (log {log})", serve.run));
         let script = format!(
             "mkdir -p \"$(dirname '{log}')\" && exec {} >'{log}' 2>&1",
@@ -129,7 +147,7 @@ pub fn up(
                 &app,
                 ExecIo::Detached,
                 &p.manifest.stack.workdir,
-                env,
+                &serve_env,
                 &sh_c(&script),
             )
             .stdin(Stdio::null())
@@ -140,6 +158,34 @@ pub fn up(
         }
     }
     Ok(())
+}
+
+/// Set on `[serve]`'s process, and so inherited by everything it starts.
+const SERVE_MARKER: &str = "OFFSHOOT_SERVE";
+
+/// Stop every process in the container carrying `marker` in its environment:
+/// TERM, ten seconds, then KILL. Found through `/proc`, so a pid reused in a
+/// recreated container is never signalled.
+fn stop_marked(marker: &str) -> String {
+    format!(
+        r#"marked() {{
+  for e in /proc/[0-9]*/environ; do
+    if tr '\0' '\n' 2>/dev/null <"$e" | grep -qxF '{marker}'; then
+      p=${{e#/proc/}}; echo "${{p%/environ}}"
+    fi
+  done
+}}
+pids=$(marked); [ -z "$pids" ] && exit 0
+echo "==> stopping the previous serve"
+kill $pids 2>/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ -z "$(marked)" ] && exit 0
+  sleep 1
+done
+kill -9 $(marked) 2>/dev/null
+sleep 1
+[ -z "$(marked)" ]"#
+    )
 }
 
 /// Republish routes **after** the port answers, or the preview is a 503:
@@ -157,26 +203,36 @@ pub fn after_publish(
             "waiting for {url} to answer {} (up to {})",
             ready.status, ready.timeout
         ));
-        wait_ready(paths, &url, ready.status, timeout)?;
+        let record = crate::routes::read(&paths.stacks_dir(), &p.task.project.name, &p.task.slug);
+        wait_ready(record, &url, ready.status, timeout)?;
     }
     hooks::run_if_present(p, "post-up", env)?;
     Ok(())
 }
 
-fn wait_ready(paths: &Paths, url: &str, want: u16, timeout: Duration) -> Result<()> {
-    let (host, port, path) =
-        http::split_url(url).ok_or_else(|| anyhow!("ready.url {url:?} must be http://…"))?;
-    // Through the proxy when it is ours; straight at the port otherwise.
-    let via_router = paths.user.router.driver == "builtin" && port == paths.user.router.port;
-    let addr: std::net::SocketAddr = if via_router {
-        format!("{}:{}", paths.user.router.listen, paths.user.router.port).parse()?
-    } else {
-        ([127, 0, 0, 1], port).into()
-    };
+fn wait_ready(
+    record: Option<crate::routes::Record>,
+    url: &str,
+    want: u16,
+    timeout: Duration,
+) -> Result<()> {
+    let (https, host, port, path) =
+        http::split_url(url).ok_or_else(|| anyhow!("ready.url {url:?} must be a URL"))?;
+    // A preview hostname is asked of the app behind it, so readiness does not
+    // depend on certificates or on the proxy; anything else is a local port.
+    let upstream = record
+        .iter()
+        .flat_map(|r| &r.entries)
+        .find(|(h, _)| h.eq_ignore_ascii_case(&host))
+        .map(|(_, port)| *port);
+    if https && upstream.is_none() {
+        bail!("ready.url {url:?}: https is only for this task's preview ({{url}}); use http://…");
+    }
+    let addr: std::net::SocketAddr = ([127, 0, 0, 1], upstream.unwrap_or(port)).into();
     let started = Instant::now();
     let mut last = None;
     while started.elapsed() < timeout {
-        last = http::get_status(addr, &host, &path, Duration::from_secs(3));
+        last = http::get_status(addr, &host, &path, https, Duration::from_secs(3));
         if last == Some(want) {
             ui::step(format!(
                 "{url} answered {want} after {}s",

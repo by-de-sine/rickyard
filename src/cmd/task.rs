@@ -1,5 +1,6 @@
-//! `task [<project>] <slug>`: a worktree on a branch named after the task,
-//! cut from the fetched remote tip with `--no-track`. The one verb that never
+//! `task [<project>] <slug>`: a worktree on a branch named after the task:
+//! an existing branch, local or on origin, as it is, and otherwise one cut
+//! from the fetched remote tip with `--no-track`. The one verb that never
 //! scans other projects for a slug, because it can create, and a worktree
 //! created in the wrong project is a branch in the wrong repository.
 
@@ -57,20 +58,38 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: TaskArgs) -> Result<()> {
         git::run(&bare, &["worktree", "add", &dir.to_string_lossy(), &slug])?;
         format!("existing branch {slug}")
     } else {
-        let start = start_point(&project)?;
-        ui::step(format!("branching {slug} from {}", start.describe));
-        git::run(
-            &bare,
-            &[
-                "worktree",
-                "add",
-                "--no-track",
-                "-b",
-                &slug,
-                &dir.to_string_lossy(),
-                &start.rev,
-            ],
-        )?;
+        let start = start_point(&project, &slug)?;
+        if let Some(remote) = &start.resume {
+            ui::step(format!(
+                "branch {slug} exists on origin; checking it out, tracking {remote}"
+            ));
+            git::run(
+                &bare,
+                &[
+                    "worktree",
+                    "add",
+                    "--track",
+                    "-b",
+                    &slug,
+                    &dir.to_string_lossy(),
+                    remote,
+                ],
+            )?;
+        } else {
+            ui::step(format!("branching {slug} from {}", start.describe));
+            git::run(
+                &bare,
+                &[
+                    "worktree",
+                    "add",
+                    "--no-track",
+                    "-b",
+                    &slug,
+                    &dir.to_string_lossy(),
+                    &start.rev,
+                ],
+            )?;
+        }
         start.describe
     };
     let task = project
@@ -82,11 +101,13 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: TaskArgs) -> Result<()> {
 struct Start {
     rev: String,
     describe: String,
+    /// `origin/<slug>`, when somebody has already pushed that branch.
+    resume: Option<String>,
 }
 
-/// Fetch, then the remote's default branch tip. With no origin at all, the
-/// local HEAD branch, and say so.
-fn start_point(project: &Project) -> Result<Start> {
+/// Fetch, then `origin/<slug>` if there is one, else the remote's default
+/// branch tip. With no origin at all, the local HEAD branch, and say so.
+fn start_point(project: &Project, slug: &str) -> Result<Start> {
     let bare = project.bare();
     if !git::has_remote(&bare, "origin") {
         let local = git::local_default_branch(&bare).ok_or_else(|| {
@@ -103,6 +124,7 @@ fn start_point(project: &Project) -> Result<Start> {
         return Ok(Start {
             rev: local.clone(),
             describe: format!("local {local} (no origin remote)"),
+            resume: None,
         });
     }
     ui::step("fetching origin");
@@ -110,6 +132,14 @@ fn start_point(project: &Project) -> Result<Start> {
         ui::note(format!(
             "fetch failed ({e}); using the last-fetched origin tip"
         ));
+    }
+    let remote = format!("origin/{slug}");
+    if git::commit_exists(&bare, &format!("refs/remotes/{remote}")) {
+        return Ok(Start {
+            describe: format!("{remote} (fetched)"),
+            rev: remote.clone(),
+            resume: Some(remote),
+        });
     }
     let base = git::remote_default_branch(&bare)
         .or_else(|| git::local_default_branch(&bare))
@@ -124,6 +154,7 @@ fn start_point(project: &Project) -> Result<Start> {
     Ok(Start {
         describe: format!("{rev} (fetched)"),
         rev,
+        resume: None,
     })
 }
 
@@ -144,7 +175,7 @@ fn summary(paths: &Paths, task: &Task, from: &str) -> Result<()> {
         ),
         None => format!("none (no {}/{})", manifest::DIR, manifest::FILE),
     };
-    let trust = match trust::status(&paths.state, &task.project.name, &task.dir)? {
+    let trust = match trust::status(&paths.state, &task.dir)? {
         trust::Status::NoDev => format!("n/a (no {}/ directory)", manifest::DIR),
         trust::Status::Trusted(_) => "ok".to_string(),
         trust::Status::Untrusted { changes, .. } => format!(

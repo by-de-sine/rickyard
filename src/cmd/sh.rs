@@ -28,9 +28,7 @@ pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
     let task = resolve::resolve(ctx, &names, "sh", ProjectAlone::OneTaskPrompt)?;
     wait_for_launch(&task)?;
     if manifest::path(&task.dir).is_file() {
-        if let trust::Status::Untrusted { changes, .. } =
-            trust::status(&paths.state, &task.project.name, &task.dir)?
-        {
+        if let trust::Status::Untrusted { changes, .. } = trust::status(&paths.state, &task.dir)? {
             return Err(trust::refusal(&task, &changes));
         }
         let prepared = stack::prepare(paths, &task)?;

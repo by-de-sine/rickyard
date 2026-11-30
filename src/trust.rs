@@ -1,75 +1,89 @@
-//! The trust boundary for project-controlled code.
+//! The trust boundary for project-controlled code, done as direnv does it.
 //!
-//! Hooks and manifest `run` lines under `.dev/` execute as the user, and a
-//! cloned repository is not the user. So, as direnv and mise do: the first
-//! time a project's `.dev/` directory is seen, and whenever its content hash
-//! changes afterwards, every verb that would execute it refuses, prints what
-//! changed, and names `offshoot trust`, which records the hash in user state.
-//! There is no sandbox. The trust record is the boundary.
+//! Hooks and manifest `run` lines under `.dev/` execute as the user, compose
+//! files decide what a container may reach, and a cloned repository is not
+//! the user. Each such file needs an approval: a file in `<state>/allow/`
+//! named by the SHA-256 of the file's absolute path, a newline, and its
+//! contents (direnv's `fileHash`), holding that path. Approvals accumulate,
+//! so going back to approved contents asks nothing, and they are bound to a
+//! path, so every worktree is approved on its own. A verb that would execute
+//! any of it refuses while one file lacks an approval, names those files, and
+//! names `offshoot trust`. There is no sandbox. The approval is the boundary.
 
 use anyhow::{anyhow, Context, Result};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::layout::Task;
+use crate::manifest;
 use crate::ui::BIN;
 
-/// What a `.dev/` directory contains: one digest per file, and one over all.
+/// One file that needs an approval.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Snapshot {
+pub struct Item {
+    /// As the user would name it: relative to the worktree.
+    pub name: String,
+    /// Absolute; part of the hash.
+    pub path: PathBuf,
     pub hash: String,
-    /// relative path -> `file:x:<sha256>` (or `-` for not executable). A
-    /// symlink is `link:` over its target text *and* what it resolves to, and
-    /// a symlinked directory is walked, so nothing reached through `.dev/`
-    /// can change behind an unchanged hash.
-    pub files: BTreeMap<String, String>,
-}
-
-/// `<state>/trust/<project>.toml`
-#[derive(Debug, Serialize, Deserialize)]
-struct Record {
-    hash: String,
-    trusted_at: u64,
-    files: BTreeMap<String, String>,
 }
 
 pub enum Status {
     /// The worktree has no `.dev/` directory; nothing to trust or refuse.
     NoDev,
-    Trusted(Snapshot),
+    Trusted(Vec<Item>),
     Untrusted {
-        snapshot: Snapshot,
-        /// What differs from the record, or "never trusted".
+        /// Everything that needs an approval, approved already or not.
+        items: Vec<Item>,
+        /// What lacks one: "never trusted", or a line per file.
         changes: Vec<String>,
     },
 }
 
-pub fn snapshot(dev_dir: &Path) -> Result<Snapshot> {
-    let mut files = BTreeMap::new();
-    walk("", dev_dir, &mut Vec::new(), &mut files)?;
-    let mut hasher = Sha256::new();
-    for (path, digest) in &files {
-        hasher.update(path.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(digest.as_bytes());
-        hasher.update(b"\n");
+/// Every file under `.dev/` and every compose file the manifest names, as
+/// they are now. A file that does not exist has nothing to approve; the day
+/// it appears it has no approval.
+pub fn items(worktree: &Path) -> Result<Vec<Item>> {
+    let worktree = std::path::absolute(worktree)
+        .with_context(|| format!("resolving {}", worktree.display()))?;
+    let mut paths = BTreeMap::new();
+    let dev = worktree.join(manifest::DIR);
+    walk(manifest::DIR, &dev, &mut Vec::new(), &mut paths)?;
+    // A manifest that does not parse names no compose files, and no verb
+    // gets as far as running any: fixing it changes its hash.
+    if let Ok(Some(m)) = manifest::load(&worktree) {
+        for file in &m.stack.compose {
+            paths.insert(file.clone(), worktree.join(file));
+        }
     }
-    Ok(Snapshot {
-        hash: format!("sha256:{:x}", hasher.finalize()),
-        files,
-    })
+    let mut out = Vec::new();
+    for (name, path) in paths {
+        if !path.is_file() {
+            continue;
+        }
+        let hash = hash(&path)?;
+        out.push(Item { name, path, hash });
+    }
+    Ok(out)
 }
 
-/// `prefix` is `dir`'s path relative to `.dev/` as the project spells it,
-/// which for a symlinked directory is not where `dir` really is. `stack`
-/// holds the real directories being walked, to refuse a link cycle.
+fn hash(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    hasher.update(path.as_os_str().as_encoded_bytes());
+    hasher.update(b"\n");
+    hasher.update(&bytes);
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Collect the files under `dir`, following links. `stack` holds the real
+/// directories being walked, to refuse a link cycle.
 fn walk(
     prefix: &str,
     dir: &Path,
     stack: &mut Vec<PathBuf>,
-    out: &mut BTreeMap<String, String>,
+    out: &mut BTreeMap<String, PathBuf>,
 ) -> Result<()> {
     let real = dir
         .canonicalize()
@@ -81,144 +95,75 @@ fn walk(
         ));
     }
     stack.push(real);
-    let mut entries: Vec<_> = std::fs::read_dir(dir)
-        .with_context(|| format!("reading {}", dir.display()))?
-        .collect::<std::io::Result<_>>()?;
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let entry = entry?;
         let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let rel = if prefix.is_empty() {
-            name
+        let name = format!("{prefix}/{}", entry.file_name().to_string_lossy());
+        if path.is_dir() {
+            walk(&name, &path, stack, out)?;
         } else {
-            format!("{prefix}/{name}")
-        };
-        let meta = std::fs::symlink_metadata(&path)?;
-        if meta.is_dir() {
-            walk(&rel, &path, stack, out)?;
-            continue;
+            out.insert(name, path);
         }
-        if !meta.file_type().is_symlink() {
-            let bytes =
-                std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            let exec = if is_executable(&meta) { "x" } else { "-" };
-            out.insert(rel, format!("file:{exec}:{:x}", Sha256::digest(&bytes)));
-            continue;
-        }
-        // A hook runs whatever the link resolves to, so that is what is
-        // hashed, along with the link text. A link that resolves to nothing
-        // says so in its digest: the day its target appears, the hash changes.
-        let mut content = std::fs::read_link(&path)?
-            .to_string_lossy()
-            .into_owned()
-            .into_bytes();
-        content.push(0);
-        let mut exec = "-";
-        match std::fs::metadata(&path) {
-            Ok(target) if target.is_dir() => {
-                content.extend_from_slice(b"dir");
-                walk(&rel, &path, stack, out)?;
-            }
-            Ok(target) => {
-                content.extend(
-                    std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?,
-                );
-                if is_executable(&target) {
-                    exec = "x";
-                }
-            }
-            Err(_) => content.extend_from_slice(b"missing"),
-        }
-        out.insert(rel, format!("link:{exec}:{:x}", Sha256::digest(&content)));
     }
     stack.pop();
     Ok(())
 }
 
-#[cfg(unix)]
-fn is_executable(meta: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o111 != 0
+fn allow_dir(state: &Path) -> PathBuf {
+    state.join("allow")
 }
 
-#[cfg(not(unix))]
-fn is_executable(_meta: &std::fs::Metadata) -> bool {
-    false
-}
-
-fn record_path(state: &Path, project: &str) -> PathBuf {
-    state.join("trust").join(format!("{project}.toml"))
-}
-
-pub fn load_record(state: &Path, project: &str) -> Result<Option<Snapshot>> {
-    let path = record_path(state, project);
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let text =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let rec: Record =
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-    Ok(Some(Snapshot {
-        hash: rec.hash,
-        files: rec.files,
-    }))
-}
-
-/// Write the record; returns where it went.
-pub fn record(state: &Path, project: &str, snap: &Snapshot) -> Result<PathBuf> {
-    let path = record_path(state, project);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
-    let rec = Record {
-        hash: snap.hash.clone(),
-        trusted_at: now(),
-        files: snap.files.clone(),
+/// The paths that have ever been approved, to tell "modified" from "added".
+fn approved_paths(state: &Path) -> BTreeSet<String> {
+    let Ok(entries) = std::fs::read_dir(allow_dir(state)) else {
+        return BTreeSet::new();
     };
-    std::fs::write(&path, toml::to_string(&rec)?)
-        .with_context(|| format!("writing {}", path.display()))?;
-    Ok(path)
+    entries
+        .filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok())
+        .map(|s| s.strip_suffix('\n').unwrap_or(&s).to_string())
+        .collect()
 }
 
-/// Compare the `.dev/` in `worktree` against the project's record.
-pub fn status(state: &Path, project: &str, worktree: &Path) -> Result<Status> {
-    let Some(dev) = crate::manifest::dev_dir(worktree) else {
+/// Approve every item; returns the approval directory.
+pub fn allow(state: &Path, items: &[Item]) -> Result<PathBuf> {
+    let dir = allow_dir(state);
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    for item in items {
+        let file = dir.join(&item.hash);
+        std::fs::write(&file, format!("{}\n", item.path.display()))
+            .with_context(|| format!("writing {}", file.display()))?;
+    }
+    Ok(dir)
+}
+
+/// Does everything in `worktree` that needs an approval have one?
+pub fn status(state: &Path, worktree: &Path) -> Result<Status> {
+    if manifest::dev_dir(worktree).is_none() {
         return Ok(Status::NoDev);
+    }
+    let items = items(worktree)?;
+    let dir = allow_dir(state);
+    let pending: Vec<&Item> = items
+        .iter()
+        .filter(|i| !dir.join(&i.hash).is_file())
+        .collect();
+    if pending.is_empty() {
+        return Ok(Status::Trusted(items));
+    }
+    let known = approved_paths(state);
+    let seen = |i: &Item| known.contains(&i.path.display().to_string());
+    let changes = if !items.iter().any(seen) {
+        vec!["never trusted".to_string()]
+    } else {
+        pending
+            .iter()
+            .map(|i| {
+                let word = if seen(i) { "modified" } else { "added" };
+                format!("{word:<9} {}", i.name)
+            })
+            .collect()
     };
-    let snapshot = snapshot(&dev)?;
-    Ok(match load_record(state, project)? {
-        Some(old) if old.hash == snapshot.hash => Status::Trusted(snapshot),
-        Some(old) => {
-            let changes = diff(&old, &snapshot);
-            Status::Untrusted { snapshot, changes }
-        }
-        None => Status::Untrusted {
-            snapshot,
-            changes: vec!["never trusted".to_string()],
-        },
-    })
-}
-
-pub fn diff(old: &Snapshot, new: &Snapshot) -> Vec<String> {
-    let mut out = Vec::new();
-    for (path, digest) in &new.files {
-        match old.files.get(path) {
-            None => out.push(format!("added     {path}")),
-            Some(o) if o != digest => out.push(format!("modified  {path}")),
-            _ => {}
-        }
-    }
-    for path in old.files.keys() {
-        if !new.files.contains_key(path) {
-            out.push(format!("removed   {path}"));
-        }
-    }
-    if out.is_empty() {
-        out.push("content hash differs".to_string());
-    }
-    out
+    Ok(Status::Untrusted { items, changes })
 }
 
 /// How `trust` wants to be invoked for this worktree: the project alone
@@ -231,7 +176,7 @@ pub fn trust_command(task: &Task) -> String {
     }
 }
 
-/// The refusal every executing verb raises for an untrusted `.dev/`.
+/// The refusal every executing verb raises for an untrusted worktree.
 pub fn refusal(task: &Task, changes: &[String]) -> anyhow::Error {
     let mut msg = format!(
         ".dev/ in {} is not trusted\n  since the last trust:",
@@ -242,16 +187,9 @@ pub fn refusal(task: &Task, changes: &[String]) -> anyhow::Error {
         msg.push_str(change);
     }
     msg.push_str(&format!(
-        "\n  review {} then run `{}`",
-        task.dir.join(crate::manifest::DIR).display(),
+        "\n  review {} and the compose files it names, then run `{}`",
+        task.dir.join(manifest::DIR).display(),
         trust_command(task)
     ));
     anyhow!(msg)
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }

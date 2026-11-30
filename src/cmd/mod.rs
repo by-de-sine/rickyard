@@ -7,7 +7,6 @@ pub mod logs;
 pub mod ls;
 pub mod reap;
 pub mod restart;
-pub mod router;
 pub mod sh;
 pub mod task;
 pub mod test;

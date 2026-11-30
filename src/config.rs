@@ -15,7 +15,7 @@ use crate::ui::BIN;
 pub struct Paths {
     /// `<root>/<project>/` holds every project.
     pub root: PathBuf,
-    /// Tool-owned state: trust records, route records, generated overrides, launch markers.
+    /// Tool-owned state: trust approvals, route records, generated overrides, launch markers.
     pub state: PathBuf,
     /// The directory the config file lives in (`file:` secrets are relative to it).
     pub config_dir: PathBuf,
@@ -45,25 +45,29 @@ pub struct UserConfig {
     pub reap: ReapConfig,
 }
 
+/// `[router]`: offshoot's own Caddy.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RouterConfig {
-    /// `builtin` (default) or `caddy`.
-    #[serde(default = "default_router")]
-    pub driver: String,
     /// Preview hostnames are `<project>-<slug>.<zone>`.
     #[serde(default = "default_zone")]
     pub zone: String,
-    /// Where the built-in proxy listens.
+    /// The address Caddy serves on.
     #[serde(default = "default_listen")]
     pub listen: String,
-    #[serde(default = "default_port")]
-    pub port: u16,
-    /// Publish app ports on 127.0.0.1 only (the proxy is the way in).
+    #[serde(default = "default_http_port")]
+    pub http_port: u16,
+    #[serde(default = "default_https_port")]
+    pub https_port: u16,
+    /// `<ip>:<port>`: serve plain HTTP there, for a proxy in front that
+    /// terminates TLS. Replaces `listen` and the two ports.
+    pub behind_proxy: Option<String>,
+    /// Publish app ports on 127.0.0.1 only (Caddy is the way in).
     #[serde(default = "default_true")]
     pub loopback: bool,
-    /// Caddy driver: the Caddyfile to regenerate (default `~/.config/offshoot/Caddyfile`).
+    /// The Caddyfile to regenerate (default `<state>/Caddyfile`).
     pub caddyfile: Option<String>,
-    /// Caddy driver: the admin endpoint `caddy reload` talks to.
+    /// This Caddy's admin address. Not Caddy's own default, 2019, so that a
+    /// Caddy already running is never reconfigured by accident.
     #[serde(default = "default_admin")]
     pub admin: String,
 }
@@ -71,10 +75,11 @@ pub struct RouterConfig {
 impl Default for RouterConfig {
     fn default() -> Self {
         RouterConfig {
-            driver: default_router(),
             zone: default_zone(),
             listen: default_listen(),
-            port: default_port(),
+            http_port: default_http_port(),
+            https_port: default_https_port(),
+            behind_proxy: None,
             loopback: true,
             caddyfile: None,
             admin: default_admin(),
@@ -82,23 +87,23 @@ impl Default for RouterConfig {
     }
 }
 
-fn default_router() -> String {
-    "builtin".to_string()
-}
 fn default_zone() -> String {
     "localhost".to_string()
 }
 fn default_listen() -> String {
     "127.0.0.1".to_string()
 }
-fn default_port() -> u16 {
-    7070
+fn default_http_port() -> u16 {
+    80
+}
+fn default_https_port() -> u16 {
+    443
 }
 fn default_true() -> bool {
     true
 }
 fn default_admin() -> String {
-    "localhost:2019".to_string()
+    "localhost:2020".to_string()
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]

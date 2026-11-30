@@ -90,6 +90,14 @@ fn lay_out(project: &Project, url: &str) -> Result<(String, PathBuf)> {
     if !git::commit_exists(&bare, &format!("refs/heads/{default}")) {
         bail!("{url} has no commits on {default} yet; push one and rerun");
     }
+    // A bare clone copies every remote branch to a local one that nothing
+    // keeps current, so `task <their-branch>` would check out the clone-day
+    // copy. Only the default branch stays local.
+    for branch in git::local_branches(&bare)? {
+        if branch != default {
+            git::run(&bare, &["branch", "-q", "-D", &branch])?;
+        }
+    }
     let main_dir = project.main_dir();
     ui::step(format!(
         "checking out {default} into {}",

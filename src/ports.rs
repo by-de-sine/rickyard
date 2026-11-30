@@ -154,9 +154,13 @@ fn sibling_claims(
     Ok(claimed)
 }
 
-/// Bind to test, because `ss` is Linux-only.
+/// Bind to test, because `ss` is Linux-only. Both addresses, one after the
+/// other: std sets `SO_REUSEADDR`, which on BSD and macOS lets a loopback
+/// bind succeed beside a wildcard listener, and the other way round.
 pub fn listen_free(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
+    ["127.0.0.1", "0.0.0.0"]
+        .iter()
+        .all(|addr| TcpListener::bind((*addr, port)).is_ok())
 }
 
 #[cfg(test)]
@@ -181,6 +185,15 @@ mod tests {
 
     fn ports(web: u16, api: u16) -> BTreeMap<String, u16> {
         [("web".to_string(), web), ("api".to_string(), api)].into()
+    }
+
+    #[test]
+    fn a_listener_on_either_address_claims_the_port() {
+        for addr in ["127.0.0.1", "0.0.0.0"] {
+            let held = TcpListener::bind((addr, 0)).unwrap();
+            let port = held.local_addr().unwrap().port();
+            assert!(!listen_free(port), "{addr}:{port} is held");
+        }
     }
 
     #[test]

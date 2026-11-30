@@ -4,7 +4,7 @@
 //! not stays a script in `.dev/hooks/`.
 //!
 //! Reading the manifest executes nothing. Anything that does execute it
-//! checks the trust record first (see `trust.rs`).
+//! checks the trust approvals first (see `trust.rs`).
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;

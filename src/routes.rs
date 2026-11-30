@@ -96,14 +96,3 @@ pub fn port_answers(port: u16) -> bool {
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok()
 }
-
-/// The record whose preview or extra host is `host` (port stripped).
-pub fn find_host<'a>(records: &'a [Record], host: &str) -> Option<(&'a Record, u16)> {
-    let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
-    records.iter().find_map(|r| {
-        r.entries
-            .iter()
-            .find(|(h, _)| h.eq_ignore_ascii_case(&host))
-            .map(|(_, p)| (r, *p))
-    })
-}

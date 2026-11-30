@@ -55,9 +55,6 @@ pub enum Verb {
     Trust(TrustArgs),
     /// Print completion candidates, or a shell completion script
     Complete(CompleteArgs),
-    /// The built-in preview router
-    #[command(hide = true)]
-    Router(RouterArgs),
     /// The detached launch worker (started by `up`)
     #[command(name = "_worker", hide = true)]
     Worker(WorkerArgs),
@@ -169,22 +166,6 @@ pub struct CopyArgs {
 }
 
 #[derive(Args)]
-pub struct RouterArgs {
-    #[command(subcommand)]
-    pub action: RouterAction,
-}
-
-#[derive(Subcommand)]
-pub enum RouterAction {
-    /// Run the proxy in the foreground
-    Serve,
-    /// Stop the proxy started by `up`
-    Stop,
-    /// Is the proxy listening, and what does it route
-    Status,
-}
-
-#[derive(Args)]
 pub struct WorkerArgs {
     pub project: String,
     pub slug: String,
@@ -219,7 +200,6 @@ pub fn run() -> Result<()> {
         Verb::Reap(args) => cmd::reap::run(&paths, args),
         Verb::Trust(args) => cmd::trust::run(&paths, &ctx, args),
         Verb::Complete(args) => cmd::complete::run(&paths, args),
-        Verb::Router(args) => cmd::router::run(&paths, args),
         Verb::Worker(args) => cmd::worker::run(&paths, &ctx, args),
     }
 }

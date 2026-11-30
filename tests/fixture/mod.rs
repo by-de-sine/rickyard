@@ -26,8 +26,9 @@ pub struct Fixture {
     pub home: PathBuf,
     /// The stub runtime's container state
     pub runtime: PathBuf,
-    /// The built-in router's port for this fixture (free at construction)
-    pub router_port: u16,
+    /// This fixture's Caddy admin port (free at construction; the stub never
+    /// listens, so a test that binds it plays a Caddy that is running)
+    pub admin_port: u16,
     gitconfig: PathBuf,
 }
 
@@ -43,7 +44,7 @@ impl Fixture {
             remotes: base.join("remotes"),
             home: base.join("home"),
             runtime: base.join("runtime"),
-            router_port: free_port(),
+            admin_port: free_port(),
             gitconfig: base.join("gitconfig"),
             tmp,
         };
@@ -57,6 +58,11 @@ impl Fixture {
             std::fs::set_permissions(f.bin.join("docker"), std::fs::Permissions::from_mode(0o755))
                 .unwrap();
         }
+        // never the developer's real caddy
+        f.stub(
+            "caddy",
+            &format!("echo \"caddy $*\" >> '{}'\n", f.caddy_log().display()),
+        );
         std::fs::write(
             &f.gitconfig,
             "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[init]\n\tdefaultBranch = main\n",
@@ -90,17 +96,26 @@ impl Fixture {
         ]
     }
 
-    /// The user config: whatever the test adds, plus the fixture's router
-    /// port and listen address (folded into the test's own `[router]` table
-    /// when it has one, appended otherwise).
+    /// The user config: whatever the test adds, plus the fixture's Caddy
+    /// admin address (folded into the test's own `[router]` table when it
+    /// has one, appended otherwise).
     pub fn write_config(&self, extra: &str) {
-        let router = format!("port = {}\nlisten = \"127.0.0.1\"\n", self.router_port);
+        let router = format!("admin = \"127.0.0.1:{}\"\n", self.admin_port);
         let text = if extra.contains("[router]\n") {
             extra.replacen("[router]\n", &format!("[router]\n{router}"), 1)
         } else {
             format!("{extra}\n[router]\n{router}")
         };
         std::fs::write(&self.config, text).unwrap();
+    }
+
+    pub fn caddy_log(&self) -> PathBuf {
+        self.tmp.path().join("caddy.log")
+    }
+
+    /// The generated Caddyfile.
+    pub fn caddyfile(&self) -> String {
+        self.read(&self.state.join("Caddyfile"))
     }
 
     /// The stub runtime's call log.
@@ -283,10 +298,9 @@ impl Fixture {
 }
 
 impl Drop for Fixture {
-    /// Nothing the fixture started outlives it: the router, and any launch
-    /// worker still running (a `hang` test).
+    /// Nothing the fixture started outlives it: any launch worker still
+    /// running (a `hang` test).
     fn drop(&mut self) {
-        let _ = self.cmd().args(["router", "stop"]).output();
         if let Ok(rd) = std::fs::read_dir(&self.root) {
             for project in rd.filter_map(|e| e.ok()) {
                 if let Ok(tasks) = std::fs::read_dir(project.path()) {

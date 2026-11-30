@@ -44,6 +44,31 @@ fn agent_runs_on_the_host_when_there_is_no_stack_and_passes_the_line_through() {
 }
 
 #[test]
+fn agent_command_may_carry_arguments_as_a_line_or_a_list() {
+    let f = Fixture::new();
+    f.init_project("alpha");
+    f.task("alpha", "t1");
+    f.native_agent("fake-agent", "1.0.0");
+    for command in [
+        "\"fake-agent --mode 'two words'\"",
+        "[\"fake-agent\", \"--mode\", \"two words\"]",
+    ] {
+        f.write_config(&format!("[agent]\ncommand = {command}\n"));
+        f.cmd()
+            .args(["agent", "alpha", "t1", "--resume"])
+            .assert()
+            .success()
+            .stdout(contains("args=[--mode two words --resume]"));
+    }
+    f.write_config("[agent]\ncommand = \"\"\n");
+    f.cmd()
+        .args(["agent", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("names no program"));
+}
+
+#[test]
 fn agent_enters_the_container_and_carries_the_host_binary_in() {
     let f = Fixture::new();
     let files = compose_files(25010);

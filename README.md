@@ -43,8 +43,9 @@ offshoot complete --shell bash >> ~/.bashrc      # or: --shell zsh
 ```
 
 Stable Rust; at runtime `git`, and for stacks a container runtime with
-compose (`docker compose` v2 or `podman compose`). `gh` or a `GITHUB_TOKEN`
-lets `ls` and `reap` see pull requests; `caddy` only for the Caddy router.
+compose (`docker compose` v2 or `podman compose`), and `caddy` for the
+preview hostnames. `gh` or a `GITHUB_TOKEN` lets `ls` and `reap` see pull
+requests.
 
 ## Verbs
 
@@ -63,7 +64,7 @@ lets `ls` and `reap` see pull requests; `caddy` only for the Caddy router.
 | `agent [-- args]` | the configured coding agent, in the container or on the host, the rest of the line passed through |
 | `copy [file]` | a file (or stdin) to the terminal clipboard over OSC 52 |
 | `reap [--list] [--yes] [<project>] [<task>]` | reclaim finished tasks |
-| `trust [<project>] [<task>] [--check]` | record a project's `.dev/` as trusted to execute |
+| `trust [<project>] [<task>] [--check]` | approve a worktree's `.dev/` and compose files to execute |
 | `complete <what> [project]` / `complete --shell <sh>` | completion candidates from one source; a script that uses them |
 
 Every verb that takes names takes them the same way.
@@ -102,7 +103,9 @@ writes no `origin/HEAD`), and branches from it with `--no-track`, so a
 fresh task never reads as "nothing unpushed". It never branches from local
 `main`, which may be stale. With no origin at all it starts from the local
 HEAD branch and says so. An existing branch of the same name is checked out
-as is, not rebranched.
+as is, not rebranched. A branch that is only on origin (somebody else's, or
+yours from another machine) is checked out tracking it. `init` keeps only the
+default branch local, so no clone-day copy stands in the way.
 
 ### Slugs
 
@@ -132,7 +135,7 @@ api = { from = 42011, step = 10, env = "API_PORT" }
 [env]                                      # the task's env file
 file     = ".env"
 template = ".env.sample"                   # copied when the file does not exist yet
-set      = { HOST = "http://{host}", COMPOSE_PROJECT_NAME = "{project}-{slug}" }
+set      = { PUBLIC_URL = "{url}", COMPOSE_PROJECT_NAME = "{project}-{slug}" }
 
 [hosts]                                    # extra hostnames -> ports
 mail = { port = "api", suffix = "-mail" }
@@ -154,6 +157,12 @@ log = "log/dev-server.log"
 ```
 
 Placeholders: `{host}`, `{url}`, `{project}`, `{slug}`, `{port.<name>}`.
+
+`up` again (and so `restart`) first stops the `[serve]` process the last one
+started, if the container survived: it and its children carry `OFFSHOOT_SERVE`
+in their environment, get TERM, and ten seconds later KILL. `ready` on the
+preview URL is asked of the app's own port, with `X-Forwarded-Proto: https`,
+so it does not depend on certificates.
 
 Two drivers divide the lifecycle differently, and no step ever has two
 implementations:
@@ -237,20 +246,32 @@ preview first) are the one source for the router, `url` and `ls`. "Up"
 means something answers on the port, the one definition true for a container
 and a host process alike.
 
-- **built-in** (default): the binary runs a small reverse proxy on
-  `127.0.0.1:7070` serving `*.localhost`, which every modern resolver and
-  browser sends to loopback with no DNS. Started by `up` when nothing
-  listens; re-reads the records per request; a dead hostname answers a 503
-  that names the fixing command; the bare zone answers an index. Zero setup
-  on a laptop.
-- **caddy**: for a shared box with a real zone under one wildcard DNS
-  record. Regenerates a Caddyfile from the records (task vhosts only) and
-  `caddy reload`s it; a dead upstream answers the same 503 naming the fixing
-  command. **The reload makes that file the whole configuration of the Caddy
-  at `admin`**, so point it at an instance that serves previews and nothing
-  else: a Caddy that also serves other sites would stop serving them on the
-  first `up`. Sharing one instance (the box's own Caddyfile importing the
-  generated one) is not built yet.
+They are served by [Caddy](https://caddyserver.com), and that Caddy is
+offshoot's alone. Each publish regenerates its whole Caddyfile from the
+records and reloads it; `up` starts it if nothing answers on its admin
+address, `localhost:2020`. That is deliberately not Caddy's default of 2019,
+so a Caddy you already run is left alone. **Pointing `admin` at a Caddy that
+serves anything else replaces its whole configuration**; sharing one instance
+is not supported. `caddy stop --address localhost:2020` stops it, and `up`
+starts it again (nothing starts it at boot).
+
+A dead upstream answers a 503 that names the fixing command, an unknown
+hostname a 404, and the bare zone an index.
+
+- **On your own machine** (the default): HTTPS on `127.0.0.1`, under
+  `*.localhost`, which browsers send to loopback with no DNS. Caddy signs
+  those certificates with its own local authority, so run
+  `caddy trust --address localhost:2020` once after the first `up`. Ports 80
+  and 443 need permission on Linux: allow it for Caddy
+  (`sudo setcap cap_net_bind_service=+ep $(command -v caddy)`), or set
+  `http_port` and `https_port`.
+- **Behind another proxy** that terminates TLS: set `behind_proxy =
+  "127.0.0.1:7070"` and a `zone`, and have the front proxy forward `*.<zone>`
+  there with the `Host` header intact. offshoot's Caddy serves plain HTTP on
+  that address, trusts `X-Forwarded-*` from private addresses, and URLs stay
+  `https`. In a front Caddy that is
+  `*.dev.example.com { reverse_proxy 127.0.0.1:7070 }`, with the wildcard
+  certificate being its business.
 
 ### Secrets
 
@@ -276,12 +297,15 @@ they like.
 ```toml
 [agent]
 preset = "claude"           # or "codex": fills in command, mounts, env, carry, install
-# command = "claude"
+# command = "claude --model opus"  # or ["claude", "--model", "opus"]
 # mounts  = ["~/.claude", "~/.claude.json", "~/.gitconfig:ro"]   # at their host paths
 # env     = { DISABLE_AUTOUPDATER = "1" }
 # carry   = true
 # install = "curl -fsSL https://claude.ai/install.sh | bash"
 ```
+
+`command` is a program and its arguments, a list or a string split as a shell
+would, as in compose. What you type after the task follows them.
 
 `agent` runs the command in the task's app container when the project runs
 a compose stack, on the host otherwise, and says which. Its config and
@@ -304,7 +328,10 @@ works from inside.
 `ls` says, per task, the first lifecycle word that fits: `merged`,
 `abandoned` (PR closed, not merged), `review` (PR open), `active` (commits
 ahead of the base, or dirty), `empty`. The PR is matched by branch, then by
-head commit, so a detached worktree still finds its PR. Commits are counted
+head commit, so a detached worktree still finds its PR. A branch name alone
+is weak evidence: a fork's PR never matches by it, and a merged or closed one
+does only when HEAD is its head, or a commit of the task's own that the PR
+went on from. A reused slug therefore starts clean. Commits are counted
 against `origin/<base>` after a fetch of that branch. Attention flags:
 `reclaim`, `unpushed`, `dirty`, `preview-down`, `quiet` (no commit in two
 weeks), `detached`, `no-github`. `reclaim` never with `dirty` or `unpushed`.
@@ -323,21 +350,31 @@ API with `GITHUB_TOKEN` through `curl`, else none), or `forge = "github"` /
 
 ## Trust
 
-`.dev/` in a project holds the manifest and hook scripts: project-controlled
-code that executes as you, and a cloned repository is not you. The tool does
-what direnv and mise do. The first time a project's `.dev/` directory is
-seen, and whenever its content hash changes afterwards, every verb that would
-execute it refuses, prints what changed, and names `offshoot trust`, which
-records the hash in your state directory. `init` from a URL trusts nothing.
+`.dev/` in a project holds the manifest and hook scripts, and the compose
+files decide what a container may reach: project-controlled code, and a cloned
+repository is not you. The tool does what
+[direnv](https://direnv.net) does. Each of those files needs an approval, the
+SHA-256 of its absolute path and its contents, kept in your state directory.
+While one is missing, every verb that would execute any of them refuses, names
+the files, and names `offshoot trust`, which approves them all. `init` from a
+URL trusts nothing.
 
-The hash covers every file under `.dev/` and, for a symlink, what it
-resolves to (a symlinked directory is walked), so a hook cannot change
-behind an unchanged link. It does not cover what the manifest merely points
-at: the compose files, the env template, the scripts a hook goes on to call.
-Those are the project's code like any other, and they run when you bring the
-stack up.
+What follows from copying direnv:
 
-There is no sandbox in v1. The trust prompt is the boundary.
+- **Every worktree is approved on its own.** A new task asks once, even when
+  its files are identical to `main`'s.
+- **Approvals accumulate.** Switching a branch back to contents you approved
+  asks nothing, and approving one worktree never revokes another.
+- Removing a file asks nothing, and neither does a `chmod`: the contents are
+  what you approved.
+
+Covered: every file under `.dev/`, symlinks followed, and the compose files
+`[stack] compose` names. Not covered: what those go on to pull in (a compose
+`include` or `extends`, a Dockerfile, the env template, a script a hook
+calls). direnv has `revoke`, `deny` and a path whitelist; offshoot has none of
+them yet.
+
+There is no sandbox. The approval is the boundary.
 
 ## Configuration
 
@@ -350,13 +387,14 @@ runtime = "auto"                  # docker | podman; auto probes DOCKER_HOST, th
 forge   = "auto"                  # github | none
 
 [router]
-driver  = "builtin"               # or "caddy"
-zone    = "localhost"             # caddy: your real zone
+zone    = "localhost"             # preview hostnames are <project>-<slug>.<zone>
 listen  = "127.0.0.1"
-port    = 7070
+http_port  = 80
+https_port = 443
+# behind_proxy = "127.0.0.1:7070" # plain HTTP here, TLS terminated in front
 loopback = true                   # publish app ports on 127.0.0.1 only
-# caddyfile = "~/.config/offshoot/Caddyfile"
-# admin = "localhost:2019"
+admin   = "localhost:2020"        # offshoot's Caddy, never one you share
+# caddyfile = "<state>/Caddyfile"
 
 [ls]
 # annotate = "my-ledger note $DEV_PROJECT $DEV_SLUG"   # first stdout line -> a NOTE column
@@ -386,7 +424,7 @@ the tests rely on:
   "head": "…", "base": "origin/main", "dirty": false, "ahead": 2, "behind": 0,
   "unpushed": false, "state": "review",
   "pr": { "number": 41, "state": "open", "url": "…", "title": "…" },
-  "flags": [], "preview": { "url": "http://iag-fix-login.localhost:7070", "up": true },
+  "flags": [], "preview": { "url": "https://iag-fix-login.localhost", "up": true },
   "quiet_days": 1, "annotation": null, "agent": null } ] }
 ```
 
@@ -406,10 +444,9 @@ liability in a team tool, so they are out, and each leaves a seam:
   write one against.
 - **Terminal multiplexer integration** (tab renaming, pane matching). A plugin
   at most; the `agent` field in `ls` stays null until one fills it.
-- **Deploying from a checkout, a bundler for sharing HTML, syncing a shared
-  proxy's service vhosts, TLS, basic auth, file serving, firewall posture.**
-  Infrastructure of a box, not of the tool. The Caddy driver emits task
-  vhosts only.
+- **Deploying from a checkout, a bundler for sharing HTML, serving a box's
+  other sites, basic auth, file serving, firewall posture.** Infrastructure of
+  a box, not of the tool. offshoot's Caddy serves previews only.
 - **A per-owner token store and credential routing.** Replaced by the explicit
   `[projects.<name>.secrets]` map in user config.
 - **Per-project middles** (secret key generation, host lists, database
@@ -422,10 +459,10 @@ liability in a team tool, so they are out, and each leaves a seam:
 
 ## Where the seams are
 
-Four small abstractions with two or three implementations compiled in, no
-plugin loading: the **runtime** (podman or docker, chosen by probing
-sockets), the **stack driver** (compose; script as the escape hatch), the
-**router** (built-in; caddy), and the **forge** (GitHub; none). Hook scripts
+Three small abstractions with two implementations compiled in, no plugin
+loading: the **runtime** (podman or docker, chosen by probing sockets), the
+**stack driver** (compose; script as the escape hatch), and the **forge**
+(GitHub; none). Hook scripts
 in `.dev/hooks/` are the language-agnostic extension point, and the two
 commands in `[ls]` and `[reap]` are where a ledger plugs in.
 
@@ -445,7 +482,8 @@ The integration suite builds a throwaway root with real `git`: bare
 "remotes" with commits to push, projects laid out by `init`, a stub `bin/`
 first on `PATH` holding a stub runtime whose container state is a file
 (with env knobs to make `up` die, hang or eventually succeed), a stub `gh`
-that answers from a JSON file, a stub `caddy`, and stub agents laid out like
+that answers from a JSON file, a stub `caddy` (always, so a real one is never
+touched), and stub agents laid out like
 a native installer. The binary runs with its own root, state and config so
 nothing of yours leaks in. CI runs it on Linux and macOS.
 

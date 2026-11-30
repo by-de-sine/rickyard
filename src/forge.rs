@@ -26,6 +26,8 @@ pub struct Pr {
     pub head_ref: String,
     pub head_sha: String,
     pub title: String,
+    /// Opened from another repository (a fork).
+    pub fork: bool,
 }
 
 pub trait Forge {
@@ -57,6 +59,8 @@ struct GhPr {
     head_ref_oid: String,
     #[serde(default)]
     title: String,
+    #[serde(default)]
+    is_cross_repository: bool,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +79,13 @@ struct RestHead {
     #[serde(rename = "ref")]
     r#ref: String,
     sha: String,
+    /// Null once a fork has been deleted.
+    repo: Option<RestRepo>,
+}
+
+#[derive(Deserialize)]
+struct RestRepo {
+    full_name: String,
 }
 
 impl Forge for GitHub {
@@ -93,7 +104,7 @@ impl Forge for GitHub {
                     "--limit",
                     "200",
                     "--json",
-                    "number,state,url,headRefName,headRefOid,title",
+                    "number,state,url,headRefName,headRefOid,title,isCrossRepository",
                 ])
                 .current_dir(worktree)
                 .output()
@@ -119,6 +130,7 @@ impl Forge for GitHub {
                     head_ref: p.head_ref_name,
                     head_sha: p.head_ref_oid,
                     title: p.title,
+                    fork: p.is_cross_repository,
                 })
                 .collect());
         }
@@ -158,9 +170,15 @@ impl Forge for GitHub {
             ));
         }
         let prs: Vec<RestPr> = serde_json::from_slice(&out.stdout).context("parsing pulls")?;
+        let here = format!("{owner}/{repo}");
         Ok(prs
             .into_iter()
             .map(|p| Pr {
+                fork: p
+                    .head
+                    .repo
+                    .as_ref()
+                    .is_none_or(|r| !r.full_name.eq_ignore_ascii_case(&here)),
                 number: p.number,
                 state: if p.merged_at.is_some() {
                     PrState::Merged
@@ -212,8 +230,15 @@ pub fn select(choice: &str, worktree: &Path) -> Result<Box<dyn Forge>> {
 
 /// The PR for a task: matched by branch, then by head commit, so a
 /// detached worktree still finds its PR. Open beats merged beats closed
-/// when several match.
-pub fn find<'a>(prs: &'a [Pr], branch: Option<&str>, head: &str) -> Option<&'a Pr> {
+/// when several match. A branch name alone is weak evidence, so a fork's PR
+/// never matches by it, and a finished PR does only when `covers` says the
+/// task's commits are that PR's.
+pub fn find<'a>(
+    prs: &'a [Pr],
+    branch: Option<&str>,
+    head: &str,
+    covers: impl Fn(&Pr) -> bool,
+) -> Option<&'a Pr> {
     let rank = |p: &Pr| match p.state {
         PrState::Open => 0,
         PrState::Merged => 1,
@@ -221,7 +246,8 @@ pub fn find<'a>(prs: &'a [Pr], branch: Option<&str>, head: &str) -> Option<&'a P
     };
     let by_branch = branch.and_then(|b| {
         prs.iter()
-            .filter(|p| p.head_ref == b)
+            .filter(|p| p.head_ref == b && !p.fork)
+            .filter(|p| p.state == PrState::Open || covers(p))
             .min_by_key(|p| rank(p))
     });
     by_branch.or_else(|| {

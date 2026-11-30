@@ -100,6 +100,19 @@ pub fn branch_exists(repo: &Path, name: &str) -> bool {
     .is_some()
 }
 
+pub fn local_branches(repo: &Path) -> Result<Vec<String>> {
+    let out = run(
+        repo,
+        &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"],
+    )?;
+    Ok(out.lines().map(str::to_string).collect())
+}
+
+/// Is `rev` an ancestor of (or equal to) `of`? `false` when either is unknown.
+pub fn is_ancestor(repo: &Path, rev: &str, of: &str) -> bool {
+    probe(repo, &["merge-base", "--is-ancestor", rev, of]).is_some()
+}
+
 pub fn has_remote(repo: &Path, name: &str) -> bool {
     probe(repo, &["remote", "get-url", name]).is_some()
 }
