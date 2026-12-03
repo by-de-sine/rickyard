@@ -124,6 +124,12 @@ pub struct ProjectConfig {
     /// names listed here are ever read; the environment is never scanned.
     #[serde(default)]
     pub secrets: BTreeMap<String, String>,
+    /// Compose files of yours, merged after the project's own and the
+    /// generated override: what is true of this machine (resource ceilings,
+    /// credential mounts) and not of the project. `~` and paths relative to
+    /// the config directory work. They are your files, so no trust approval.
+    #[serde(default)]
+    pub compose: Vec<String>,
 }
 
 pub fn load() -> Result<Paths> {

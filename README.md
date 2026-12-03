@@ -280,6 +280,16 @@ its own, and an unknown hostname fails to connect.
   `*.dev.example.com { reverse_proxy 127.0.0.1:7070 }`, with the wildcard
   certificate being its business.
 
+### What belongs in the project and what in your config
+
+A project's `.dev/` is for what describes the project: how it comes up, its
+ports, its provisioning, the settings its tests need. What describes your
+machine (resource ceilings, credential mounts, anything another contributor
+should not inherit) goes in a compose file of yours, named in
+`[projects.<name>] compose` in your config. It is merged after the project's
+files and the generated override, and is not covered by trust, since it is
+yours.
+
 ### Secrets
 
 Secret names and sources are the user's, never the manifest's:
@@ -408,6 +418,10 @@ admin   = "localhost:2020"        # offshoot's Caddy, never one you share
 
 [ls]
 # annotate = "my-ledger note $DEV_PROJECT $DEV_SLUG"   # first stdout line -> a NOTE column
+
+[projects.iag]
+# compose = ["iag.box.yml"]       # your own compose files, merged last: what is true of this machine
+                                  # (memory ceilings, credential mounts), not of the project
 
 [reap]
 # veto = "my-ledger holds $DEV_PROJECT $DEV_SLUG"       # non-zero keeps the row; also gets $DEV_LIFECYCLE

@@ -34,6 +34,7 @@ pub fn up(
 
     let mut files = p.compose_files();
     files.push(override_path);
+    files.extend(p.user_compose_files(paths));
     // --build, because compose otherwise builds only when the image is missing.
     ui::step(format!("{} compose up --build", runtime.kind.bin()));
     let nurse = Nurse::start(runtime);
@@ -261,6 +262,7 @@ pub fn down(p: &Prepared, paths: &Paths, destroy: bool, env: &[(String, String)]
     if override_path.is_file() {
         files.push(override_path);
     }
+    files.extend(p.user_compose_files(paths));
     ui::step(format!(
         "{} compose down{}",
         runtime.kind.bin(),

@@ -913,3 +913,24 @@ fn a_relative_root_is_the_one_you_stand_beside() {
         .success();
     assert!(f.tmp.path().join("rel/alpha/main/README.md").is_file());
 }
+
+#[test]
+fn a_users_own_compose_file_is_merged_last_and_needs_no_trust() {
+    let f = Fixture::new();
+    let files = compose_files(23410);
+    f.project_with("alpha", &as_refs(&files));
+    let mine = f.config.parent().unwrap().join("alpha.box.yml");
+    std::fs::write(&mine, "services: {}\n").unwrap();
+    f.write_config("[projects.alpha]\ncompose = [\"alpha.box.yml\"]\n");
+    f.trusted_task("alpha", "t1");
+
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    let calls = f.calls();
+    let up = calls
+        .lines()
+        .find(|l| l.contains("up --build"))
+        .unwrap_or_else(|| panic!("no up in {calls}"));
+    let override_at = up.find("override.yml").expect("override passed");
+    let mine_at = up.find("alpha.box.yml").expect("the user's file passed");
+    assert!(override_at < mine_at, "the user's file goes last: {up}");
+}

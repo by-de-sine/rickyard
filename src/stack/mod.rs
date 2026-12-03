@@ -140,12 +140,30 @@ impl Prepared {
         Ok(())
     }
 
+    /// The project's own compose files.
     pub fn compose_files(&self) -> Vec<PathBuf> {
         self.manifest
             .stack
             .compose
             .iter()
             .map(|f| self.task.dir.join(f))
+            .collect()
+    }
+
+    /// `[projects.<name>] compose` from the user's config, resolved.
+    pub fn user_compose_files(&self, paths: &Paths) -> Vec<PathBuf> {
+        paths
+            .project_config(&self.task.project.name)
+            .compose
+            .iter()
+            .map(|f| {
+                let p = crate::config::expand_tilde(f);
+                if p.is_absolute() {
+                    p
+                } else {
+                    paths.config_dir.join(p)
+                }
+            })
             .collect()
     }
 
