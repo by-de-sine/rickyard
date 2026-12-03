@@ -152,9 +152,12 @@ pub fn mounts(agent: &Agent) -> Vec<Mount> {
             ));
             continue;
         }
+        // The container path is where the user said the file lives; only the
+        // host source is resolved, so a symlinked dotfile stays at its own name.
+        let container = host.to_string_lossy().into_owned();
         let host = host.canonicalize().unwrap_or(host);
         out.push(Mount {
-            container: host.to_string_lossy().into_owned(),
+            container,
             host,
             ro,
         });

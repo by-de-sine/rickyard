@@ -95,12 +95,20 @@ fn in_container(
         Carried::Ready => format!("{}:", agent::CARRY_MOUNT),
         Carried::Skipped => String::new(),
     };
+    // A command with a `/` is never looked up on PATH, so when the carried copy
+    // is in place name it outright; the host path may not exist in here.
+    let program = match (carried, agent.command.rsplit_once('/')) {
+        (Carried::Ready, Some((_, name))) if !name.is_empty() => {
+            format!("{}/{name}", agent::CARRY_MOUNT)
+        }
+        _ => agent.command.clone(),
+    };
     let mut argv = vec![
         "sh".to_string(),
         "-c".to_string(),
         format!("export PATH=\"{path_prefix}$PATH\"; exec \"$@\""),
         "sh".to_string(),
-        agent.command.clone(),
+        program,
     ];
     argv.extend(agent.args.iter().chain(rest).cloned());
     let err = runtime
