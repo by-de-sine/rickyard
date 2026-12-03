@@ -82,7 +82,12 @@ case "$cmd" in
     if [ "$detach" = 1 ]; then ( "$@" ) >/dev/null 2>&1 & exit 0; fi
     exec "$@"
     ;;
-  volume) touch "$d/volume.$2"; echo "$2";;
+  volume)
+    case "$1" in
+      inspect) [ -e "$d/volume.$2" ] && echo "$2" || { echo "no such volume" >&2; exit 1; } ;;
+      *) [ -e "$d/volume.$2" ] && { echo "volume already exists" >&2; exit 125; }
+         touch "$d/volume.$2"; echo "$2" ;;
+    esac;;
   healthcheck) exit 0;;
   version) echo "stub";;
   *) echo "stub docker: unknown $cmd" >&2; exit 1;;

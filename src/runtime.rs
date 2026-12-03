@@ -255,7 +255,12 @@ impl Runtime {
         c
     }
 
+    /// Make sure a named volume exists. docker's `volume create` is
+    /// idempotent; podman's fails on an existing name, so ask first.
     pub fn volume_create(&self, name: &str) -> Result<()> {
+        if self.capture(&["volume", "inspect", name]).is_ok() {
+            return Ok(());
+        }
         self.capture(&["volume", "create", name]).map(|_| ())
     }
 
