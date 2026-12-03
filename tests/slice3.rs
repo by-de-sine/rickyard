@@ -97,7 +97,8 @@ fn agent_enters_the_container_and_carries_the_host_binary_in() {
     let override_text = f.read(&f.state.join("tasks/alpha--t1/override.yml"));
     let cfg_real = cfg_dir.canonicalize().unwrap();
     assert!(
-        override_text.contains(&format!("\"{0}:{0}\"", cfg_real.display())),
+        // host side resolved, container side where the user said it lives
+        override_text.contains(&format!("\"{}:{}\"", cfg_real.display(), cfg_dir.display())),
         "{override_text}"
     );
     assert!(
