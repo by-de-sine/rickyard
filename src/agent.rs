@@ -75,22 +75,56 @@ pub struct Agent {
     pub install: Option<String>,
 }
 
+/// Claude keeps its state in `~/.claude` and its account in `~/.claude.json`,
+/// or in `<config dir>/.claude.json` when `CLAUDE_CONFIG_DIR` says so. A file
+/// bind mount pins an inode, and claude rewrites that file by rename, so a
+/// mounted `~/.claude.json` goes stale inside the container. When the account
+/// file already lives in `~/.claude`, mount only the directory and point
+/// `CLAUDE_CONFIG_DIR` at it.
+fn claude_preset() -> Agent {
+    claude_preset_for(&expand_tilde("~/.claude"))
+}
+
+fn claude_preset_for(dir: &Path) -> Agent {
+    let mut env: BTreeMap<String, String> =
+        [("DISABLE_AUTOUPDATER".to_string(), "1".to_string())].into();
+    let mut mounts = vec!["~/.claude".to_string()];
+    if dir.join(".claude.json").exists() {
+        env.insert(
+            "CLAUDE_CONFIG_DIR".to_string(),
+            dir.to_string_lossy().into_owned(),
+        );
+    } else {
+        mounts.push("~/.claude.json".to_string());
+    }
+    mounts.push("~/.gitconfig:ro".to_string());
+    Agent {
+        command: "claude".to_string(),
+        args: Vec::new(),
+        mounts,
+        env,
+        carry: true,
+        install: Some("curl -fsSL https://claude.ai/install.sh | bash".to_string()),
+    }
+}
+
+/// The host's time zone as a TZ value: `TZ` itself, else the zone
+/// `/etc/localtime` points into.
+pub fn host_tz() -> Option<String> {
+    if let Ok(tz) = std::env::var("TZ") {
+        if !tz.is_empty() {
+            return Some(tz);
+        }
+    }
+    let target = std::fs::read_link("/etc/localtime").ok()?;
+    let text = target.to_string_lossy();
+    text.split_once("zoneinfo/").map(|(_, z)| z.to_string())
+}
+
 pub fn resolve(config: &AgentConfig) -> Result<Agent> {
     let preset = match config.preset.as_deref() {
         None => None,
-        Some("claude") => Some(Agent {
-            command: "claude".to_string(),
-            args: Vec::new(),
-            // both ~/.claude and ~/.claude.json, or it re-runs login
-            mounts: vec![
-                "~/.claude".to_string(),
-                "~/.claude.json".to_string(),
-                "~/.gitconfig:ro".to_string(),
-            ],
-            env: [("DISABLE_AUTOUPDATER".to_string(), "1".to_string())].into(),
-            carry: true,
-            install: Some("curl -fsSL https://claude.ai/install.sh | bash".to_string()),
-        }),
+        Some("claude") => Some(claude_preset()),
         Some("codex") => Some(Agent {
             command: "codex".to_string(),
             args: Vec::new(),
@@ -339,4 +373,44 @@ pub fn carry_self(paths: &Paths) -> Result<()> {
     std::fs::rename(&tmp, &dest)?;
     std::fs::write(&stamp_path, format!("{want}\n"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod claude_preset_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("offshoot-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn an_account_file_inside_the_config_dir_is_not_mounted_alone() {
+        let dir = scratch("with-account");
+        std::fs::write(dir.join(".claude.json"), "{}").unwrap();
+        let a = claude_preset_for(&dir);
+        assert!(
+            !a.mounts.iter().any(|m| m == "~/.claude.json"),
+            "{:?}",
+            a.mounts
+        );
+        assert_eq!(
+            a.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            Some(dir.to_str().unwrap())
+        );
+    }
+
+    #[test]
+    fn a_home_level_account_file_is_still_mounted() {
+        let dir = scratch("without-account");
+        let a = claude_preset_for(&dir);
+        assert!(
+            a.mounts.iter().any(|m| m == "~/.claude.json"),
+            "{:?}",
+            a.mounts
+        );
+        assert!(!a.env.contains_key("CLAUDE_CONFIG_DIR"));
+    }
 }

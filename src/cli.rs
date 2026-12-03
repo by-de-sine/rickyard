@@ -32,7 +32,7 @@ pub enum Verb {
     /// List tasks with their git signals
     Ls(LsArgs),
     /// The task's preview URL, or every live preview
-    Url(NamesArgs),
+    Url(UrlArgs),
     /// Bring the task's stack up and watch it come up
     Up(UpArgs),
     /// Take the task's stack down (--destroy drops its volumes and route)
@@ -73,6 +73,19 @@ pub struct InitArgs {
 pub struct TaskArgs {
     /// `<project> <slug>`, or `<slug>` from inside a project
     #[arg(value_name = "NAME", num_args = 1..=2)]
+    pub names: Vec<String>,
+    /// the branch, when it is not named like the slug (an existing one, local or on origin)
+    #[arg(long, value_name = "BRANCH")]
+    pub branch: Option<String>,
+}
+
+#[derive(Args)]
+pub struct UrlArgs {
+    /// every live preview, not only the project you stand in
+    #[arg(long, short = 'a', conflicts_with = "names")]
+    pub all: bool,
+    /// `<project> <task>`, `<task>`, `<project>`, or nothing for where you stand
+    #[arg(value_name = "NAME", num_args = 0..=2)]
     pub names: Vec<String>,
 }
 

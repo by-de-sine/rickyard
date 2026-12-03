@@ -53,9 +53,9 @@ requests.
 | verb | what |
 |---|---|
 | `init <url> [--name n]` | lay a project out: bare clone as `.bare`, the remote's default branch as `main/`, a fetch refspec so `origin/<branch>` exists |
-| `task [<project>] <slug>` | start a task (or return to it): a worktree on a branch named after it |
+| `task [<project>] <slug> [--branch b]` | start a task (or return to it): a worktree on a branch named after it, or on an existing branch `b` (local or on origin) when the slug cannot be that name |
 | `ls [project] [--json] [--no-fetch]` | every task: lifecycle word, PR, preview, attention flags |
-| `url [<project>] [<task>]` | one task's preview URL, or every live preview narrowed to the project you stand in |
+| `url [--all] [<project>] [<task>]` | one task's preview URL, or every live preview narrowed to the project you stand in (`--all` for every project) |
 | `up [--detach]` | bring the stack up, detached, and watch it come up |
 | `down [--destroy]` | take it down; `--destroy` drops its volumes and route too |
 | `restart` | the project's restart hook, else `up` again |
@@ -315,7 +315,9 @@ they like.
 [agent]
 preset = "claude"           # or "codex": fills in command, mounts, env, carry, install
 # command = "claude --model opus"  # or ["claude", "--model", "opus"]
-# mounts  = ["~/.claude", "~/.claude.json", "~/.gitconfig:ro"]   # at their host paths
+# mounts  = ["~/.claude", "~/.claude.json", "~/.gitconfig:ro"]   # at their host paths; the claude preset
+#                                  # drops ~/.claude.json (a file mount goes stale) and sets
+#                                  # CLAUDE_CONFIG_DIR when ~/.claude/.claude.json exists
 # env     = { DISABLE_AUTOUPDATER = "1" }
 # carry   = true
 # install = "curl -fsSL https://claude.ai/install.sh | bash"
