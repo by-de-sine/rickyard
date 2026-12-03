@@ -1,0 +1,342 @@
+//! The coding agent: whatever command the user configured, run where the
+//! toolchain is. `claude` is only the example. An `[agent]` block in user
+//! config carries `command`, `mounts`, `env`, `carry` and `install`;
+//! presets for Claude Code and Codex make the common case one line.
+//!
+//! Carry-in: for agents distributed as a single native binary, the host's
+//! copy is carried into the container on entry, version-stamped, installed
+//! by rename onto the name, and put first on `PATH`, so the image's pinned
+//! copy is never what runs ("the container's copy is too old for the API"
+//! is a failure mode every agent vendor now has). It happens only when host
+//! and container are the same OS and architecture; on a mismatch, every
+//! macOS host included, the image's own copy runs and the preset's
+//! in-container `install` command is what to point at.
+
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::config::{expand_tilde, Paths};
+use crate::runtime::Runtime;
+use crate::ui;
+
+/// Where carried binaries live on the host, and where they are mounted.
+pub const CARRY_MOUNT: &str = "/opt/offshoot/carry";
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AgentConfig {
+    /// `claude` or `codex`: fills in whatever is not set below.
+    pub preset: Option<String>,
+    /// A program and its arguments: a list, or a string split as a shell
+    /// would (the two forms compose's `command` takes).
+    pub command: Option<CommandLine>,
+    /// Host paths mounted at the same path in the container; `:ro` allowed.
+    pub mounts: Option<Vec<String>>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    pub carry: Option<bool>,
+    /// How to install the agent inside the container when it cannot be carried.
+    pub install: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum CommandLine {
+    Line(String),
+    Words(Vec<String>),
+}
+
+impl CommandLine {
+    /// `(program, arguments)`.
+    fn split(&self) -> Result<(String, Vec<String>)> {
+        let mut words = match self {
+            CommandLine::Line(line) => {
+                shell_words::split(line).with_context(|| format!("[agent] command = {line:?}"))?
+            }
+            CommandLine::Words(words) => words.clone(),
+        };
+        if words.first().is_none_or(|w| w.is_empty()) {
+            bail!("[agent] command names no program");
+        }
+        let program = words.remove(0);
+        Ok((program, words))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Agent {
+    pub command: String,
+    /// Before whatever the user typed.
+    pub args: Vec<String>,
+    pub mounts: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub carry: bool,
+    pub install: Option<String>,
+}
+
+pub fn resolve(config: &AgentConfig) -> Result<Agent> {
+    let preset = match config.preset.as_deref() {
+        None => None,
+        Some("claude") => Some(Agent {
+            command: "claude".to_string(),
+            args: Vec::new(),
+            // both ~/.claude and ~/.claude.json, or it re-runs login
+            mounts: vec![
+                "~/.claude".to_string(),
+                "~/.claude.json".to_string(),
+                "~/.gitconfig:ro".to_string(),
+            ],
+            env: [("DISABLE_AUTOUPDATER".to_string(), "1".to_string())].into(),
+            carry: true,
+            install: Some("curl -fsSL https://claude.ai/install.sh | bash".to_string()),
+        }),
+        Some("codex") => Some(Agent {
+            command: "codex".to_string(),
+            args: Vec::new(),
+            mounts: vec!["~/.codex".to_string(), "~/.gitconfig:ro".to_string()],
+            env: BTreeMap::new(),
+            carry: true,
+            install: Some("npm install -g @openai/codex".to_string()),
+        }),
+        Some(other) => bail!("[agent] preset = {other:?}; one of claude, codex"),
+    };
+    let (command, args) = match (&config.command, &preset) {
+        (Some(line), _) => line.split()?,
+        (None, Some(preset)) => (preset.command.clone(), preset.args.clone()),
+        (None, None) => bail!("no agent configured: set [agent] preset = \"claude\" (or \"codex\"), or command = \"…\", in your config"),
+    };
+    let mut env = preset.as_ref().map(|p| p.env.clone()).unwrap_or_default();
+    env.extend(config.env.clone());
+    Ok(Agent {
+        command,
+        args,
+        mounts: config
+            .mounts
+            .clone()
+            .or_else(|| preset.as_ref().map(|p| p.mounts.clone()))
+            .unwrap_or_default(),
+        env,
+        carry: config
+            .carry
+            .or(preset.as_ref().map(|p| p.carry))
+            .unwrap_or(false),
+        install: config
+            .install
+            .clone()
+            .or_else(|| preset.as_ref().and_then(|p| p.install.clone())),
+    })
+}
+
+/// A mount as `host:container[:ro]`, host and container the same path.
+pub struct Mount {
+    pub host: PathBuf,
+    pub container: String,
+    pub ro: bool,
+}
+
+/// The agent's mounts that exist on the host. A missing one is skipped and
+/// named: bind-mounting a missing file would create a directory in its place.
+pub fn mounts(agent: &Agent) -> Vec<Mount> {
+    let mut out = Vec::new();
+    for spec in &agent.mounts {
+        let (path, ro) = match spec.strip_suffix(":ro") {
+            Some(p) => (p, true),
+            None => (spec.as_str(), false),
+        };
+        let host = expand_tilde(path);
+        if !host.exists() {
+            ui::note(format!(
+                "agent mount {} does not exist on this host; skipped",
+                host.display()
+            ));
+            continue;
+        }
+        // The container path is where the user said the file lives; only the
+        // host source is resolved, so a symlinked dotfile stays at its own name.
+        let container = host.to_string_lossy().into_owned();
+        let host = host.canonicalize().unwrap_or(host);
+        out.push(Mount {
+            container,
+            host,
+            ro,
+        });
+    }
+    out
+}
+
+pub fn carry_dir(paths: &Paths) -> PathBuf {
+    paths.state.join("carry")
+}
+
+/// The host binary for `command`, resolved on `PATH`.
+pub fn host_binary(command: &str) -> Option<PathBuf> {
+    if command.contains('/') {
+        let p = PathBuf::from(command);
+        return p.is_file().then_some(p);
+    }
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|d| d.join(command))
+        .find(|p| executable(p))
+}
+
+/// A file this user could run; a plain one earlier on `PATH` hides nothing.
+fn executable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: a NUL-terminated path, read only.
+    path.is_file() && unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0
+}
+
+/// A version stamp for a binary: the `versions/<x.y.z>` segment of its real
+/// path when it is laid out like a native installer, else its size and mtime.
+pub fn stamp(binary: &Path) -> String {
+    let real = binary
+        .canonicalize()
+        .unwrap_or_else(|_| binary.to_path_buf());
+    let mut comps = real
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned());
+    while let Some(c) = comps.next() {
+        if c == "versions" {
+            if let Some(v) = comps.next() {
+                return v;
+            }
+        }
+    }
+    match std::fs::metadata(&real) {
+        Ok(m) => {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("size{}-mtime{mtime}", m.len())
+        }
+        Err(_) => "unknown".to_string(),
+    }
+}
+
+/// `(os, arch)` of this host in the runtime's vocabulary.
+pub fn host_platform() -> (String, String) {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    (os.to_string(), arch.to_string())
+}
+
+pub enum Carried {
+    /// The carried copy is current; `PATH` should start with the carry mount.
+    Ready,
+    /// Skipped: the image's own copy runs.
+    Skipped,
+}
+
+/// Carry the host's binary into the carry directory when it is stale there,
+/// if the container is the same OS and architecture.
+pub fn carry(paths: &Paths, agent: &Agent, runtime: &Runtime, container: &str) -> Result<Carried> {
+    if !agent.carry {
+        return Ok(Carried::Skipped);
+    }
+    let Some(binary) = host_binary(&agent.command) else {
+        ui::note(format!(
+            "{} is not on this host's PATH, so nothing to carry in; the image's own copy runs",
+            agent.command
+        ));
+        return Ok(Carried::Skipped);
+    };
+    let (host_os, host_arch) = host_platform();
+    match runtime.platform(container) {
+        Some((os, arch)) if os == host_os && arch == host_arch => {}
+        Some((os, arch)) => {
+            ui::note(format!(
+                "container is {os}/{arch}, host is {host_os}/{host_arch}: the host's {} cannot be carried in, \
+                 so the image's own copy is what runs{}",
+                agent.command,
+                agent
+                    .install
+                    .as_ref()
+                    .map(|i| format!("; to update it inside, run `{i}`"))
+                    .unwrap_or_default()
+            ));
+            return Ok(Carried::Skipped);
+        }
+        None => {
+            ui::note("could not read the container's platform; not carrying the agent in");
+            return Ok(Carried::Skipped);
+        }
+    }
+    let dir = carry_dir(paths);
+    let _lock = lock_carry(&dir)?;
+    let name = binary
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| agent.command.clone());
+    let dest = dir.join(&name);
+    let stamp_path = dir.join(format!("{name}.version"));
+    let want = stamp(&binary);
+    let have = std::fs::read_to_string(&stamp_path).unwrap_or_default();
+    if dest.is_file() && have.trim() == want {
+        return Ok(Carried::Ready);
+    }
+    ui::step(format!(
+        "carrying the host's {name} ({want}) into the container"
+    ));
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    std::fs::copy(&binary, &tmp).with_context(|| format!("copying {}", binary.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    }
+    // rename onto the name: a running copy keeps its old inode
+    std::fs::rename(&tmp, &dest)?;
+    std::fs::write(&stamp_path, format!("{want}\n"))?;
+    Ok(Carried::Ready)
+}
+
+/// One writer at a time, so a binary and its version stamp stay a pair.
+fn lock_carry(dir: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(dir)?;
+    let lock = std::fs::File::create(dir.join(".lock"))?;
+    lock.lock().context("locking the carry directory")?;
+    Ok(lock)
+}
+
+/// Also carry this very binary, so `offshoot copy` works from inside.
+pub fn carry_self(paths: &Paths) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let dir = carry_dir(paths);
+    let _lock = lock_carry(&dir)?;
+    let dest = dir.join(crate::ui::BIN);
+    let stamp_path = dir.join(format!("{}.version", crate::ui::BIN));
+    let want = format!("{}-{}", env!("CARGO_PKG_VERSION"), stamp(&exe));
+    if dest.is_file()
+        && std::fs::read_to_string(&stamp_path)
+            .unwrap_or_default()
+            .trim()
+            == want
+    {
+        return Ok(());
+    }
+    let tmp = dir.join(format!(".{}.{}.tmp", crate::ui::BIN, std::process::id()));
+    std::fs::copy(&exe, &tmp)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    }
+    std::fs::rename(&tmp, &dest)?;
+    std::fs::write(&stamp_path, format!("{want}\n"))?;
+    Ok(())
+}

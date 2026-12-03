@@ -1,0 +1,272 @@
+//! The command line. `clap` owns the static half (verbs, flags, help); the
+//! dynamic half (project and task names) is `offshoot complete`.
+
+use anyhow::Result;
+use clap::{Args, CommandFactory, Parser, Subcommand};
+use std::path::PathBuf;
+
+use crate::{cmd, config, resolve, ui::BIN};
+
+#[derive(Parser)]
+#[command(
+    name = BIN,
+    version,
+    about = "One git worktree per task, one containerised stack per worktree, one preview hostname per stack.",
+    long_about = "One git worktree per task, one containerised stack per worktree, one preview \
+                  hostname per stack, and a coding agent started where the toolchain is.\n\n\
+                  Layout: <root>/<project>/{.bare, main/, <task>/}. Say as little as you can get \
+                  away with: two names are exact, one name is a project or a task slug to find, \
+                  zero names means the worktree you stand in."
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub verb: Verb,
+}
+
+#[derive(Subcommand)]
+pub enum Verb {
+    /// Lay out a project: bare clone as .bare, main/ as the integration worktree
+    Init(InitArgs),
+    /// Start a task (or return to it): a worktree on a branch named after it
+    Task(TaskArgs),
+    /// List tasks with their git signals
+    Ls(LsArgs),
+    /// The task's preview URL, or every live preview
+    Url(NamesArgs),
+    /// Bring the task's stack up and watch it come up
+    Up(UpArgs),
+    /// Take the task's stack down (--destroy drops its volumes and route)
+    Down(DownArgs),
+    /// Restart the stack: the project's restart hook, else up again
+    Restart(NamesArgs),
+    /// Tail the task's logs: the project's logs hook, else log/*.log
+    Logs(RawArgs),
+    /// Run the project's test hook in the task
+    Test(RawArgs),
+    /// Open a shell, or run a command, in the task: its app container when it has one
+    Sh(RawArgs),
+    /// Start the configured coding agent in the task, where the toolchain is
+    Agent(RawArgs),
+    /// Copy a file (or stdin) to the terminal clipboard over OSC 52
+    Copy(CopyArgs),
+    /// Reclaim finished tasks: merged, abandoned or empty, never dirty or unpushed
+    Reap(ReapArgs),
+    /// Record a project's .dev/ directory as trusted to execute
+    Trust(TrustArgs),
+    /// Print completion candidates, or a shell completion script
+    Complete(CompleteArgs),
+    /// The detached launch worker (started by `up`)
+    #[command(name = "_worker", hide = true)]
+    Worker(WorkerArgs),
+}
+
+#[derive(Args)]
+pub struct InitArgs {
+    /// Git URL, or a local path, to clone
+    pub url: String,
+    /// Project name; default: the last path segment of the URL without .git
+    #[arg(long)]
+    pub name: Option<String>,
+}
+
+#[derive(Args)]
+pub struct TaskArgs {
+    /// `<project> <slug>`, or `<slug>` from inside a project
+    #[arg(value_name = "NAME", num_args = 1..=2)]
+    pub names: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct NamesArgs {
+    /// `<project> <task>`, `<task>`, `<project>`, or nothing for where you stand
+    #[arg(value_name = "NAME", num_args = 0..=2)]
+    pub names: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct UpArgs {
+    /// `<project> <task>`, `<task>`, `<project>`, or nothing for where you stand
+    #[arg(value_name = "NAME", num_args = 0..=2)]
+    pub names: Vec<String>,
+    /// Start the launch and return; `up` again reattaches to watch it
+    #[arg(long, short = 'd')]
+    pub detach: bool,
+}
+
+#[derive(Args)]
+pub struct DownArgs {
+    /// `<project> <task>`, `<task>`, `<project>`, or nothing for where you stand
+    #[arg(value_name = "NAME", num_args = 0..=2)]
+    pub names: Vec<String>,
+    /// Also drop the stack's volumes and its route record (never shared caches, never the worktree)
+    #[arg(long)]
+    pub destroy: bool,
+}
+
+#[derive(Args)]
+pub struct LsArgs {
+    /// Narrow to one project
+    pub project: Option<String>,
+    /// Machine-readable output (`format: 1`)
+    #[arg(long)]
+    pub json: bool,
+    /// Skip fetching each project's base branch first (counts may be stale)
+    #[arg(long)]
+    pub no_fetch: bool,
+}
+
+#[derive(Args)]
+pub struct ReapArgs {
+    /// Narrow to one project, or one task
+    #[arg(value_name = "NAME", num_args = 0..=2)]
+    pub names: Vec<String>,
+    /// Only show what would be reaped
+    #[arg(long)]
+    pub list: bool,
+    /// Reap without asking per row
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+}
+
+/// Verbs whose line is read raw: names stop at the first option, and
+/// everything after (past an optional `--`) belongs to the subcommand.
+#[derive(Args)]
+pub struct RawArgs {
+    /// `[<project>] [<task>] [-- <args>...]`; names stop at the first option
+    #[arg(value_name = "ARG", trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+    pub args: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct TrustArgs {
+    /// `<project>` (its main/ worktree), `<project> <task>`, or nothing for where you stand
+    #[arg(value_name = "NAME", num_args = 0..=2)]
+    pub names: Vec<String>,
+    /// Report the trust status and exit non-zero if untrusted; record nothing
+    #[arg(long)]
+    pub check: bool,
+}
+
+#[derive(Args)]
+pub struct CompleteArgs {
+    /// One of: verbs, projects, tasks, names
+    #[arg(value_name = "WHAT", required_unless_present = "shell")]
+    pub what: Option<String>,
+    /// For `tasks`: only this project's
+    pub project: Option<String>,
+    /// Print a completion script for this shell instead
+    #[arg(long, value_parser = ["bash", "zsh"])]
+    pub shell: Option<String>,
+}
+
+#[derive(Args)]
+pub struct CopyArgs {
+    /// The file to copy; stdin when omitted
+    pub file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct WorkerArgs {
+    pub project: String,
+    pub slug: String,
+    /// `up`
+    pub action: String,
+}
+
+pub fn run() -> Result<()> {
+    let raw: Vec<String> = std::env::args().collect();
+    let cli = Cli::parse();
+    let paths = config::load()?;
+    let ctx = resolve::Ctx {
+        root: paths.root.clone(),
+        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    };
+    // Raw verbs see their line as typed: clap would swallow the `--` that
+    // separates names from a command, and that separator is significant.
+    let rest = || raw.get(2..).map(|s| s.to_vec()).unwrap_or_default();
+    match cli.verb {
+        Verb::Init(args) => cmd::init::run(&paths, args),
+        Verb::Task(args) => cmd::task::run(&paths, &ctx, args),
+        Verb::Ls(args) => cmd::ls::run(&paths, args),
+        Verb::Url(args) => cmd::url::run(&paths, &ctx, args),
+        Verb::Up(args) => cmd::up::run(&paths, &ctx, args),
+        Verb::Down(args) => cmd::down::run(&paths, &ctx, args),
+        Verb::Restart(args) => cmd::restart::run(&paths, &ctx, args),
+        Verb::Logs(_) => cmd::logs::run(&paths, &ctx, &rest()),
+        Verb::Test(_) => cmd::test::run(&paths, &ctx, &rest()),
+        Verb::Sh(_) => cmd::sh::run(&paths, &ctx, &rest()),
+        Verb::Agent(_) => cmd::agent::run(&paths, &ctx, &rest()),
+        Verb::Copy(args) => cmd::copy::run(args),
+        Verb::Reap(args) => cmd::reap::run(&paths, args),
+        Verb::Trust(args) => cmd::trust::run(&paths, &ctx, args),
+        Verb::Complete(args) => cmd::complete::run(&paths, args),
+        Verb::Worker(args) => cmd::worker::run(&paths, &ctx, args),
+    }
+}
+
+/// Every user-facing verb name, from the one definition, for `complete verbs`.
+pub fn verbs() -> Vec<String> {
+    Cli::command()
+        .get_subcommands()
+        .filter(|c| !c.is_hide_set())
+        .map(|c| c.get_name().to_string())
+        .collect()
+}
+
+pub fn print_help(verb: &str) -> Result<()> {
+    let mut cmd = Cli::command();
+    if let Some(sub) = cmd.find_subcommand_mut(verb) {
+        sub.print_help()?;
+    }
+    Ok(())
+}
+
+/// Names stop at the first `-` option; everything after belongs to the
+/// subcommand. At most two names (`<project> <task>`); a leading `--` in the
+/// rest is the separator, not an argument.
+pub fn split_names(args: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut names = Vec::new();
+    let mut i = 0;
+    while i < args.len() && names.len() < 2 && !args[i].starts_with('-') {
+        names.push(args[i].clone());
+        i += 1;
+    }
+    let mut rest = args[i..].to_vec();
+    if rest.first().map(String::as_str) == Some("--") {
+        rest.remove(0);
+    }
+    (names, rest)
+}
+
+/// `-h`/`--help` typed as the first raw argument.
+pub fn wants_help(args: &[String]) -> bool {
+    matches!(args.first().map(String::as_str), Some("-h" | "--help"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_names;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn names_stop_at_the_first_option() {
+        assert_eq!(split_names(&s(&[])), (s(&[]), s(&[])));
+        assert_eq!(split_names(&s(&["p", "t"])), (s(&["p", "t"]), s(&[])));
+        assert_eq!(
+            split_names(&s(&["t", "--resume"])),
+            (s(&["t"]), s(&["--resume"]))
+        );
+        assert_eq!(
+            split_names(&s(&["p", "t", "--", "ls", "-la"])),
+            (s(&["p", "t"]), s(&["ls", "-la"]))
+        );
+        assert_eq!(split_names(&s(&["--", "pwd"])), (s(&[]), s(&["pwd"])));
+        assert_eq!(
+            split_names(&s(&["p", "t", "make", "-j"])),
+            (s(&["p", "t"]), s(&["make", "-j"]))
+        );
+    }
+}

@@ -1,0 +1,221 @@
+//! Where things live and what the user chose: the project root, the state
+//! directory, the runtime, the router, per-project secrets. Each path has an
+//! environment override (`DEV_SRC`, `DEV_CONFIG`, `DEV_STATE`, `DEV_STACKS`)
+//! because the integration tests build throwaway roots, and because a
+//! shared box may want them somewhere unusual.
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use crate::ui::BIN;
+
+#[derive(Debug, Clone)]
+pub struct Paths {
+    /// `<root>/<project>/` holds every project.
+    pub root: PathBuf,
+    /// Tool-owned state: trust approvals, route records, generated overrides, launch markers.
+    pub state: PathBuf,
+    /// The directory the config file lives in (`file:` secrets are relative to it).
+    pub config_dir: PathBuf,
+    pub user: UserConfig,
+}
+
+/// `<config>/config.toml`. Unknown keys are ignored so a newer config keeps
+/// working with an older binary.
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct UserConfig {
+    pub root: Option<String>,
+    /// `auto` (default), `docker` or `podman`.
+    #[serde(default)]
+    pub runtime: String,
+    #[serde(default)]
+    pub router: RouterConfig,
+    #[serde(default)]
+    pub projects: BTreeMap<String, ProjectConfig>,
+    #[serde(default)]
+    pub agent: crate::agent::AgentConfig,
+    /// `auto` (default), `github` or `none`.
+    #[serde(default)]
+    pub forge: String,
+    #[serde(default)]
+    pub ls: LsConfig,
+    #[serde(default)]
+    pub reap: ReapConfig,
+}
+
+/// `[router]`: offshoot's own Caddy.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RouterConfig {
+    /// Preview hostnames are `<project>-<slug>.<zone>`.
+    #[serde(default = "default_zone")]
+    pub zone: String,
+    /// The address Caddy serves on.
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    #[serde(default = "default_http_port")]
+    pub http_port: u16,
+    #[serde(default = "default_https_port")]
+    pub https_port: u16,
+    /// `<ip>:<port>`: serve plain HTTP there, for a proxy in front that
+    /// terminates TLS. Replaces `listen` and the two ports.
+    pub behind_proxy: Option<String>,
+    /// Publish app ports on 127.0.0.1 only (Caddy is the way in).
+    #[serde(default = "default_true")]
+    pub loopback: bool,
+    /// The Caddyfile to regenerate (default `<state>/Caddyfile`).
+    pub caddyfile: Option<String>,
+    /// This Caddy's admin address. Not Caddy's own default, 2019, so that a
+    /// Caddy already running is never reconfigured by accident.
+    #[serde(default = "default_admin")]
+    pub admin: String,
+}
+
+impl Default for RouterConfig {
+    fn default() -> Self {
+        RouterConfig {
+            zone: default_zone(),
+            listen: default_listen(),
+            http_port: default_http_port(),
+            https_port: default_https_port(),
+            behind_proxy: None,
+            loopback: true,
+            caddyfile: None,
+            admin: default_admin(),
+        }
+    }
+}
+
+fn default_zone() -> String {
+    "localhost".to_string()
+}
+fn default_listen() -> String {
+    "127.0.0.1".to_string()
+}
+fn default_http_port() -> u16 {
+    80
+}
+fn default_https_port() -> u16 {
+    443
+}
+fn default_true() -> bool {
+    true
+}
+fn default_admin() -> String {
+    "localhost:2020".to_string()
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct LsConfig {
+    /// A command whose first stdout line becomes a NOTE column, per task.
+    pub annotate: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct ReapConfig {
+    /// A command run before a row is reaped; non-zero keeps the row.
+    pub veto: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct ProjectConfig {
+    /// Secret name -> source (`env:NAME` or `file:<name-or-path>`). Only
+    /// names listed here are ever read; the environment is never scanned.
+    #[serde(default)]
+    pub secrets: BTreeMap<String, String>,
+    /// Compose files of yours, merged after the project's own and the
+    /// generated override: what is true of this machine (resource ceilings,
+    /// credential mounts) and not of the project. `~` and paths relative to
+    /// the config directory work. They are your files, so no trust approval.
+    #[serde(default)]
+    pub compose: Vec<String>,
+}
+
+pub fn load() -> Result<Paths> {
+    let config_file = match std::env::var_os("DEV_CONFIG") {
+        Some(p) => PathBuf::from(p),
+        None => dirs::config_dir()
+            .unwrap_or_else(|| home().join(".config"))
+            .join(BIN)
+            .join("config.toml"),
+    };
+    let user = if config_file.is_file() {
+        let text = std::fs::read_to_string(&config_file)
+            .with_context(|| format!("reading {}", config_file.display()))?;
+        toml::from_str::<UserConfig>(&text)
+            .with_context(|| format!("parsing {}", config_file.display()))?
+    } else {
+        UserConfig::default()
+    };
+    let root = match std::env::var_os("DEV_SRC") {
+        Some(p) => PathBuf::from(p),
+        None => match &user.root {
+            Some(r) => expand_tilde(r),
+            None => home().join("src"),
+        },
+    };
+    let state = match std::env::var_os("DEV_STATE") {
+        Some(p) => PathBuf::from(p),
+        None => match dirs::state_dir() {
+            // Linux: ~/.local/state/offshoot
+            Some(d) => d.join(BIN),
+            // macOS has no state dir; keep state beside the config, one level down.
+            None => dirs::data_local_dir()
+                .unwrap_or_else(|| home().join(".local").join("share"))
+                .join(BIN)
+                .join("state"),
+        },
+    };
+    // `git -C` and hooks run elsewhere, so a relative override is pinned here
+    let root = std::path::absolute(&root).context("resolving the project root")?;
+    let state = std::path::absolute(&state).context("resolving the state directory")?;
+    let config_dir = config_file
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    Ok(Paths {
+        root,
+        state,
+        config_dir,
+        user,
+    })
+}
+
+impl Paths {
+    /// Route records live here; `DEV_STACKS` overrides.
+    pub fn stacks_dir(&self) -> PathBuf {
+        match std::env::var_os("DEV_STACKS") {
+            Some(p) => {
+                let p = PathBuf::from(p);
+                std::path::absolute(&p).unwrap_or(p)
+            }
+            None => self.state.join("stacks"),
+        }
+    }
+
+    /// Per-task state: generated override, launch marker.
+    pub fn task_dir(&self, project: &str, slug: &str) -> PathBuf {
+        self.state.join("tasks").join(format!("{project}--{slug}"))
+    }
+
+    pub fn zone_owned(&self) -> String {
+        std::env::var("DEV_ZONE").unwrap_or_else(|_| self.user.router.zone.clone())
+    }
+
+    pub fn project_config(&self, project: &str) -> ProjectConfig {
+        self.user.projects.get(project).cloned().unwrap_or_default()
+    }
+}
+
+fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn expand_tilde(s: &str) -> PathBuf {
+    match s.strip_prefix("~/") {
+        Some(rest) => home().join(rest),
+        None if s == "~" => home(),
+        None => PathBuf::from(s),
+    }
+}

@@ -1,0 +1,82 @@
+//! `up [<project>] [<task>] [--detach]`: bring the stack up in a detached
+//! worker and watch it. Everything that needs the user (the trust refusal,
+//! the first-seed yes) happens here in the foreground, before the launch.
+
+use anyhow::{bail, Result};
+
+use crate::cli::UpArgs;
+use crate::config::Paths;
+use crate::layout::Task;
+use crate::resolve::{self, Ctx, ProjectAlone};
+use crate::ui::{self, BIN};
+use crate::{launch, router, routes, secrets, stack};
+
+pub fn run(paths: &Paths, ctx: &Ctx, args: UpArgs) -> Result<()> {
+    let task = resolve::resolve(ctx, &args.names, "up", ProjectAlone::OneTaskPrompt)?;
+    let prepared = stack::prepare(paths, &task)?;
+    let seeds = secrets::resolve(paths, &task.project.name)?;
+    secrets::confirm_first(paths, &task.project.name, &seeds)?;
+    router::publish(paths)?;
+    let pid = match launch::in_progress(&task.dir) {
+        Some(pid) => {
+            ui::step(format!(
+                "{} is already coming up (pid {pid}); watching",
+                task.label()
+            ));
+            pid
+        }
+        None => {
+            ui::step(format!("bringing {} up", task.label()));
+            launch::spawn_worker(&task, &["up"])?
+        }
+    };
+    if args.detach {
+        ui::step(format!(
+            "launch running as pid {pid}; `{BIN} up {} {}` reattaches, log at {}",
+            task.project.name,
+            task.slug,
+            launch::log_path(&task.dir).display()
+        ));
+        return Ok(());
+    }
+    match launch::watch(&task)? {
+        launch::Outcome::Done(0) => summary(paths, &task, &prepared),
+        launch::Outcome::Done(rc) => bail!(
+            "up failed (rc={rc}); the full log is {}",
+            launch::log_path(&task.dir).display()
+        ),
+        launch::Outcome::Quit => Ok(()),
+    }
+}
+
+/// The block every helper ended with. Put the url in the PR body. That is
+/// the whole point of it.
+pub fn summary(paths: &Paths, task: &Task, prepared: &stack::Prepared) -> Result<()> {
+    println!("==> stack up");
+    println!("    project   {}", task.project.name);
+    println!("    task      {}", task.slug);
+    println!("    worktree  {}", task.dir.display());
+    match routes::read(&paths.stacks_dir(), &task.project.name, &task.slug) {
+        Some(record) => {
+            for (i, (host, port)) in record.entries.iter().enumerate() {
+                let label = if i == 0 { "url" } else { "also" };
+                let state = if routes::port_answers(*port) {
+                    "up"
+                } else {
+                    "not answering yet"
+                };
+                println!(
+                    "    {label:<9} {} (:{port}, {state})",
+                    router::url(paths, host)
+                );
+            }
+            println!();
+            println!("    Put the url in the PR body. That is the whole point of it.");
+        }
+        None => println!(
+            "    url       none ({} declares no preview port)",
+            prepared.task.label()
+        ),
+    }
+    Ok(())
+}
