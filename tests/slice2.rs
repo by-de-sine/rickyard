@@ -634,6 +634,24 @@ fn url_reports_one_task_or_every_preview() {
         .success()
         .stdout(contains("alpha/t1                 up"));
     drop(server);
+    // narrowed to the project you stand in, with a pointer to the rest
+    let files_b = compose_files(23820);
+    f.project_with("beta", &as_refs(&files_b));
+    f.trusted_task("beta", "u1");
+    f.cmd().args(["up", "beta", "u1"]).assert().success();
+    f.cmd()
+        .current_dir(f.root.join("alpha/main"))
+        .args(["url"])
+        .assert()
+        .success()
+        .stdout(contains("beta/u1").not())
+        .stderr(contains("alpha only: 1 more in other projects").and(contains("url --all")));
+    f.cmd()
+        .current_dir(f.root.join("alpha/main"))
+        .args(["url", "--all"])
+        .assert()
+        .success()
+        .stdout(contains("alpha/t1").and(contains("beta/u1")));
 }
 
 #[test]

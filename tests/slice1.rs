@@ -784,3 +784,33 @@ fn the_config_file_sets_the_root() {
     assert!(elsewhere.join("alpha/.bare").is_dir());
     assert!(!f.root.join("alpha").exists());
 }
+
+#[test]
+fn task_branch_names_a_branch_that_is_not_the_slug() {
+    let f = Fixture::new();
+    let remote = f.make_remote("alpha", "main");
+    let work = f.remotes.join("alpha-work");
+    f.git(&work, &["checkout", "-q", "-b", "fix/their-bug"]);
+    f.push_commit("alpha", "fix/their-bug", "bug.txt");
+    f.cmd()
+        .args(["init", remote.to_str().unwrap(), "--name", "alpha"])
+        .assert()
+        .success();
+    f.cmd()
+        .args(["task", "alpha", "their-bug", "--branch", "fix/their-bug"])
+        .assert()
+        .success()
+        .stderr(contains("branch fix/their-bug exists on origin"));
+    let t = f.root.join("alpha/their-bug");
+    assert_eq!(
+        f.git(&t, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "fix/their-bug"
+    );
+    // a branch that exists nowhere is never silently created
+    f.cmd()
+        .args(["task", "alpha", "other", "--branch", "no/such"])
+        .assert()
+        .failure()
+        .stderr(contains("no branch no/such here or on origin"));
+    assert!(!f.root.join("alpha/other").exists());
+}

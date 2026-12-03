@@ -87,6 +87,12 @@ fn in_container(
     for (k, v) in &agent.env {
         env.push((k.clone(), v.clone()));
     }
+    // the container's clock zone is the host's, unless the agent's env says otherwise
+    if !agent.env.contains_key("TZ") {
+        if let Some(tz) = agent::host_tz() {
+            env.push(("TZ".to_string(), tz));
+        }
+    }
     if let Some(home) = dirs::home_dir() {
         // the agent's config is mounted at its host path; make that home inside too
         env.push(("HOME".to_string(), home.to_string_lossy().into_owned()));

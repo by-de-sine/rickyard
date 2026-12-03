@@ -38,6 +38,15 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: TaskArgs) -> Result<()> {
         bail!("{slug} is the integration worktree, never a task; pick another slug");
     }
 
+    // The branch is the slug unless --branch names another: a pull request
+    // someone else opened is on `fix/their-name`, and a slug cannot hold a `/`.
+    let asked = args.branch.clone();
+    let branch = asked.clone().unwrap_or_else(|| slug.clone());
+    if asked.is_some()
+        && git::run(&project.bare(), &["check-ref-format", "--branch", &branch]).is_err()
+    {
+        bail!("{branch:?} is not a usable branch name");
+    }
     let dir = project.task_dir(&slug);
     let bare = project.bare();
     let from = if let Some(existing) = project.task(&slug) {
@@ -45,23 +54,36 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: TaskArgs) -> Result<()> {
             "{} already exists; nothing to create",
             existing.label()
         ));
+        if let Some(b) = &asked {
+            if git::head_branch(&existing.dir).as_deref() != Some(b.as_str()) {
+                ui::note(format!(
+                    "{} is not on branch {b}; --branch only applies when the task is created",
+                    existing.label()
+                ));
+            }
+        }
         "existing worktree".to_string()
     } else if dir.exists() {
         bail!(
             "{} exists but is not a worktree; move it aside",
             dir.display()
         );
-    } else if git::branch_exists(&bare, &slug) {
+    } else if git::branch_exists(&bare, &branch) {
         ui::step(format!(
-            "branch {slug} already exists; checking it out as is (not rebranched)"
+            "branch {branch} already exists; checking it out as is (not rebranched)"
         ));
-        git::run(&bare, &["worktree", "add", &dir.to_string_lossy(), &slug])?;
-        format!("existing branch {slug}")
+        git::run(&bare, &["worktree", "add", &dir.to_string_lossy(), &branch])?;
+        format!("existing branch {branch}")
     } else {
-        let start = start_point(&project, &slug)?;
+        let start = start_point(&project, &branch)?;
+        if start.resume.is_none() {
+            if let Some(b) = &asked {
+                bail!("no branch {b} here or on origin; drop --branch to start new work");
+            }
+        }
         if let Some(remote) = &start.resume {
             ui::step(format!(
-                "branch {slug} exists on origin; checking it out, tracking {remote}"
+                "branch {branch} exists on origin; checking it out, tracking {remote}"
             ));
             git::run(
                 &bare,
@@ -70,13 +92,13 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: TaskArgs) -> Result<()> {
                     "add",
                     "--track",
                     "-b",
-                    &slug,
+                    &branch,
                     &dir.to_string_lossy(),
                     remote,
                 ],
             )?;
         } else {
-            ui::step(format!("branching {slug} from {}", start.describe));
+            ui::step(format!("branching {branch} from {}", start.describe));
             git::run(
                 &bare,
                 &[
@@ -84,7 +106,7 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: TaskArgs) -> Result<()> {
                     "add",
                     "--no-track",
                     "-b",
-                    &slug,
+                    &branch,
                     &dir.to_string_lossy(),
                     &start.rev,
                 ],

@@ -77,6 +77,10 @@ pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
     }
     let mut reaped = 0;
     let mut failed = 0;
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|c| c.canonicalize().ok());
+    let mut gone_here: Option<String> = None;
     for row in candidates {
         if let Some(why) = lifecycle::vetoed(paths, row) {
             ui::step(format!("{}/{} kept: {why}", row.project, row.task));
@@ -86,8 +90,16 @@ pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
             ui::step(format!("{}/{} kept", row.project, row.task));
             continue;
         }
+        let worktree = std::path::Path::new(&row.worktree).canonicalize().ok();
         match reap_one(paths, row) {
-            Ok(()) => reaped += 1,
+            Ok(()) => {
+                reaped += 1;
+                if let (Some(c), Some(w)) = (&cwd, &worktree) {
+                    if c.starts_with(w) {
+                        gone_here = Some(format!("{}/{}", row.project, row.task));
+                    }
+                }
+            }
             Err(e) => {
                 failed += 1;
                 ui::step(format!("{}/{} not reclaimed: {e:#}", row.project, row.task));
@@ -95,6 +107,12 @@ pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
         }
     }
     ui::step(format!("reclaimed {reaped}"));
+    if let Some(label) = gone_here {
+        ui::note(format!(
+            "this shell was in {label}, which is gone; cd {}",
+            paths.root.display()
+        ));
+    }
     if failed > 0 {
         bail!("{failed} could not be reclaimed");
     }

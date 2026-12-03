@@ -222,10 +222,15 @@ fn reap_offers_only_reclaim_rows_and_keeps_what_it_should() {
         .stderr(contains("only reclaim-flagged tasks are reaped"));
 
     f.cmd()
+        .current_dir(p.join("t-merged"))
         .args(["reap", "--yes", "alpha", "t-merged"])
         .assert()
         .success()
-        .stderr(contains("branch t-merged deleted (merged)").and(contains("reclaimed 1")));
+        .stderr(
+            contains("branch t-merged deleted (merged)")
+                .and(contains("reclaimed 1"))
+                .and(contains("this shell was in alpha/t-merged, which is gone")),
+        );
     assert!(!p.join("t-merged").exists());
     assert!(!f.git_ok(
         &p.join(".bare"),
