@@ -186,9 +186,10 @@ fn seed(project: &Project) -> Result<PathBuf> {
 fn publish(paths: &Paths, project: &Project, name: &str, args: &InitArgs) -> Vec<String> {
     let bare = project.bare();
     let main_dir = project.main_dir();
+    // two lines, the second a comment: pasted, nothing on them is a syntax error
     let retry = |url: &str| {
         format!(
-            "git -C '{}' push -u origin main   (origin is {url})",
+            "git -C '{}' push -u origin main\n    # origin is {url}",
             main_dir.display()
         )
     };
@@ -243,7 +244,11 @@ fn publish(paths: &Paths, project: &Project, name: &str, args: &InitArgs) -> Vec
     // `remote add` writes the fetch refspec a bare clone would have left out
     if let Err(e) = git::run(&bare, &["remote", "add", "origin", &url]) {
         ui::note(format!("remote: could not add origin ({e:#})"));
-        return vec![retry(&url)];
+        // origin is not registered, so a push alone has nowhere to go
+        return vec![
+            format!("git -C '{}' remote add origin '{url}'", main_dir.display()),
+            retry(&url),
+        ];
     }
     match git::run(&main_dir, &["push", "--quiet", "-u", "origin", "main"]) {
         Ok(_) => {

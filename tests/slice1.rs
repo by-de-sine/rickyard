@@ -1021,5 +1021,23 @@ fn init_a_new_project_pushes_to_a_relative_remote_and_the_transport_gh_chose() {
         .assert()
         .success()
         .stderr(contains("created git@github.com:someone/viassh.git"))
-        .stdout(contains("git -C '").and(contains("push -u origin main")));
+        .stdout(
+            contains("git -C '")
+                .and(contains("push -u origin main\n"))
+                // the annotation is a comment, so the pasted line runs
+                .and(contains("# origin is git@github.com:someone/viassh.git")),
+        );
+
+    // a repository made on another host is cloned from that host
+    f.stub(
+        "gh",
+        "case \"$1 $2\" in \"api user\") echo someone;; \"repo create\") echo https://git.example.com/someone/onprem;; \"config get\") echo https;; *) exit 1;; esac\n",
+    );
+    f.cmd()
+        .args(["init", "onprem"])
+        .assert()
+        .success()
+        .stderr(contains(
+            "created https://git.example.com/someone/onprem.git",
+        ));
 }

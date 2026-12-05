@@ -347,6 +347,14 @@ fn reap_takes_down_a_stack_that_publishes_no_preview() {
         );
     assert!(t2.join(".git").exists());
     assert!(f.runtime.join("gamma-t2.app.state").exists());
+
+    // shelving is best effort and does not refuse, but it says what is still running
+    f.cmd()
+        .args(["reap", "--yes", "gamma", "t2"])
+        .assert()
+        .success()
+        .stderr(contains("its stack is still running").and(contains("shelved 1")));
+    assert!(f.runtime.join("gamma-t2.app.state").exists());
 }
 
 #[test]

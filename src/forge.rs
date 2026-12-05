@@ -344,6 +344,17 @@ pub fn create_github_repo(
             }
         ));
     }
+    // the host the repository was created on: `gh` prints its URL, and
+    // otherwise creates on `GH_HOST` or github.com
+    let created = String::from_utf8_lossy(&out.stdout);
+    let host = created
+        .trim()
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split('/').next())
+        .filter(|h| !h.is_empty())
+        .map(str::to_string)
+        .or_else(|| std::env::var("GH_HOST").ok().filter(|h| !h.is_empty()))
+        .unwrap_or_else(|| "github.com".to_string());
     // the transport the user chose for `gh`, because that is the one they
     // have credentials for
     let ssh = Command::new("gh")
@@ -352,8 +363,8 @@ pub fn create_github_repo(
         .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "ssh")
         .unwrap_or(false);
     Ok(if ssh {
-        format!("git@github.com:{owner}/{name}.git")
+        format!("git@{host}:{owner}/{name}.git")
     } else {
-        format!("https://github.com/{owner}/{name}.git")
+        format!("https://{host}/{owner}/{name}.git")
     })
 }

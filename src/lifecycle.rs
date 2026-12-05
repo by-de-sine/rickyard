@@ -88,6 +88,9 @@ pub struct Shelved {
     pub since: u64,
     pub days: u64,
     pub reason: String,
+    /// Which write of the marker this is; what `reap` checks it is still holding.
+    #[serde(skip)]
+    pub generation: String,
 }
 
 impl Shelved {
@@ -96,6 +99,7 @@ impl Shelved {
             since: m.shelved_at,
             days: m.age_days(),
             reason: m.reason,
+            generation: m.generation,
         })
     }
 }

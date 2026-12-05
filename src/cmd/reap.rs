@@ -227,9 +227,20 @@ fn shelve_one(paths: &Paths, row: &Row) -> Result<()> {
         row.task,
         row.state.word()
     ));
+    // held to the end, so a `reap --destroy` cannot start tearing it down
+    // between the stack stopping and the marker landing
+    let shelf_lock = shelf::lock(paths, &row.project, &row.task)?;
     let brought_up = routes::read(&paths.stacks_dir(), &row.project, &row.task).is_some()
         || paths.task_dir(&row.project, &row.task).exists();
-    if brought_up && manifest::path(&task.dir).is_file() {
+    if brought_up && !manifest::path(&task.dir).is_file() {
+        // nothing is being deleted, so shelve it, but say what is left running
+        ui::note(format!(
+            "its stack is still running: {}/{} is no longer in the worktree, so `{BIN} down` \
+             cannot stop it until that is restored",
+            manifest::DIR,
+            manifest::FILE
+        ));
+    } else if brought_up {
         // A stack that will not stop is not a reason to refuse: nothing is
         // being deleted, and `down` is still there to try again.
         let stopped = stack::prepare(paths, &task).and_then(|p| p.down(paths, false));
@@ -240,7 +251,7 @@ fn shelve_one(paths: &Paths, row: &Row) -> Result<()> {
             ));
         }
     }
-    shelf::put(paths, &row.project, &row.task, row.state.word())?;
+    shelf_lock.put(row.state.word())?;
     ui::note(format!(
         "shelved; `{BIN} unreap {} {}` brings it back",
         row.project, row.task
@@ -251,12 +262,21 @@ fn shelve_one(paths: &Paths, row: &Row) -> Result<()> {
 fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
     let project = layout::project(&paths.root, &row.project).context("project vanished")?;
     let task = project.task(&row.task).context("worktree vanished")?;
+    // Held until the task is gone: `unreap` and every verb that works on a
+    // task take the same lock to clear the marker, so none can slip in
+    // between the check below and the first thing deleted.
+    let shelf_lock = shelf::lock(paths, &row.project, &row.task)?;
     // still what we looked at?
     unmoved(&task.dir, row)?;
-    // An `unreap`, or going back to work on it, between the list and now.
-    if shelf::read(paths, &row.project, &row.task).map(|m| m.shelved_at)
-        != row.shelved.as_ref().map(|s| s.since)
-    {
+    // An `unreap`, or going back to work on it, between the list and now. The
+    // generation tells a marker put back within the same second from the one
+    // that was scanned.
+    let scanned = row
+        .shelved
+        .as_ref()
+        .map(|s| (s.since, s.generation.as_str()));
+    let now = shelf_lock.read();
+    if now.as_ref().map(|m| (m.shelved_at, m.generation.as_str())) != scanned {
         bail!("taken off the shelf (or shelved again) since it was listed; run reap again");
     }
     if git::is_dirty(&task.dir)? {
@@ -316,7 +336,7 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
         let _ = std::fs::remove_dir_all(dir);
     }
     // the task is gone; a marker that will not go is harmless, and `task` clears it
-    let _ = shelf::take(paths, &row.project, &row.task);
+    let _ = shelf_lock.take();
     Ok(())
 }
 
