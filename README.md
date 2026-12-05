@@ -363,7 +363,10 @@ directory, so without help every task would share one folder; the generated
 override mounts the task's own host folder (named for its worktree) over
 it. `agent --resume` then offers that task's conversations and nobody
 else's, and the folder is the same one whether the agent ran inside or on
-the host. offshoot never opens a file in it.
+the host. offshoot never opens a file in it. (The name is the agent's, with
+every separator a dash, so two worktrees whose paths differ only in where
+the dashes fall, `a-b/c` and `a/b-c`, are one folder to the agent wherever
+it runs, and share it.)
 
 ### The carry list
 

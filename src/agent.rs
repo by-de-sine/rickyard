@@ -330,6 +330,14 @@ pub fn carry(paths: &Paths, agent: &Agent, runtime: &Runtime, container: &str) -
                     .map(|i| format!("; to update it inside, run `{i}`"))
                     .unwrap_or_default()
             ));
+            // a copy an older offshoot left at the top of the carry
+            // directory is on this container's PATH, and cannot run here
+            if let Some(name) = binary.file_name().and_then(|n| n.to_str()) {
+                let dir = carry_dir(paths);
+                if let Ok(_lock) = crate::carry::lock(&dir) {
+                    crate::carry::retire_native(&dir, name);
+                }
+            }
             return Ok(Carried::Skipped);
         }
         None => {

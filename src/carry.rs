@@ -200,6 +200,15 @@ pub fn retire(dir: &Path, name: &str) {
     }
 }
 
+/// `retire`, for a copy that is a native executable: the one kind that
+/// must not sit where every container looks.
+pub fn retire_native(dir: &Path, name: &str) {
+    let old = dir.join(name);
+    if old.is_file() && !old.is_symlink() && native_binary(&old) {
+        retire(dir, name);
+    }
+}
+
 /// A stamp for a directory: its files' names, sizes, modes and times, and
 /// its links' targets, all the way down. A directory's own time only moves
 /// when an entry is added or removed, so it cannot say a file inside was
@@ -586,6 +595,10 @@ fn tool(
                 "carry {name}: a {}/{} binary cannot run in this container; skipped",
                 host.0, host.1
             ));
+            // a copy from before native tools had a directory of their own
+            // is on this container's PATH too, and it cannot run here
+            let _lock = lock(dir)?;
+            retire_native(dir, dest);
             return Ok(false);
         }
     }
@@ -757,6 +770,11 @@ mod tests {
         // host's is on the path it is given
         let other = ("linux".to_string(), "mips".to_string());
         assert!(!tool(&dir, "t", &elf, "t", Some(&other)).unwrap());
+        // even when that container is the first to enter after an older
+        // offshoot left a native copy at the top
+        std::fs::copy(&elf, dir.join("u")).unwrap();
+        assert!(!tool(&dir, "u", &elf, "u", Some(&other)).unwrap());
+        assert!(!dir.join("u").exists(), "the flat copy is on that PATH");
         assert_eq!(
             path_prefix(Some(&other)),
             "/opt/offshoot/carry/linux-mips:/opt/offshoot/carry"

@@ -887,6 +887,25 @@ fn share_bundles_a_page_and_says_what_it_still_loads() {
     assert!(html.contains("console.log(1)"), "{html}");
     assert!(!html.contains("href=\"style.css\""), "{html}");
 
+    // the page itself is never written over, by a link of either kind
+    std::fs::create_dir_all(site.join("links")).unwrap();
+    std::fs::hard_link(site.join("deck.html"), site.join("links/hard.html")).unwrap();
+    std::os::unix::fs::symlink(site.join("deck.html"), site.join("links/soft.html")).unwrap();
+    for alias in ["hard.html", "soft.html"] {
+        f.cmd()
+            .args(["share"])
+            .arg(site.join("deck.html"))
+            .arg(alias)
+            .arg("--dir")
+            .arg(site.join("links"))
+            .assert()
+            .failure()
+            .stderr(contains("is the page itself"));
+    }
+    assert!(f
+        .read(&site.join("deck.html"))
+        .contains("href=\"style.css\""));
+
     // [share] dir, a name, and a page that is not self-contained
     f.write_config(&format!(
         "[share]\ndir = \"{}\"\n",

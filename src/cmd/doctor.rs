@@ -629,9 +629,29 @@ fn apply(paths: &Paths, fix: Fix) -> Result<String> {
 
 /// What a file was when it was listed: enough to tell it has not been
 /// written since.
-fn fingerprint(path: &Path) -> Option<(u64, std::time::SystemTime)> {
-    let m = std::fs::symlink_metadata(path).ok()?;
-    Some((m.len(), m.modified().ok()?))
+/// What a file was when it was listed: its contents, as a digest (a
+/// link's target for a link). The same before the archive is made and
+/// before the file is removed means the archive holds what is removed; a
+/// size and a time alone would pass an edit that kept both.
+fn fingerprint(path: &Path) -> Option<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let mut hash = Sha256::new();
+    if meta.file_type().is_symlink() {
+        hash.update(b"link\0");
+        hash.update(std::fs::read_link(path).ok()?.as_os_str().as_bytes());
+    } else {
+        let mut file = std::fs::File::open(path).ok()?;
+        std::io::copy(&mut file, &mut hash).ok()?;
+    }
+    Some(hash.finalize().to_vec())
+}
+
+fn size_of(path: &Path) -> u64 {
+    std::fs::symlink_metadata(path)
+        .map(|m| m.len())
+        .unwrap_or(0)
 }
 
 /// Archive a worktree's untracked files, check the archive holds them, and
@@ -650,7 +670,10 @@ fn salvage(paths: &Paths, worktree: &Path, key: &str) -> Result<String> {
         .iter()
         .map(|f| fingerprint(&worktree.join(file_name(f))))
         .collect();
-    let size: u64 = before.iter().flatten().map(|(len, _)| len).sum();
+    let size: u64 = files
+        .iter()
+        .map(|f| size_of(&worktree.join(file_name(f))))
+        .sum();
     if size > SALVAGE_LIMIT {
         bail!(
             "the untracked files are {} now, over the {} this archives; nothing was removed",
