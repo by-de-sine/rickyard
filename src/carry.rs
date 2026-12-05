@@ -170,6 +170,87 @@ pub fn mounts(paths: &Paths) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Where this host's native executables are kept: a directory of the carry
+/// directory named for the platform, `linux-amd64`. A native executable
+/// only runs on the platform it was built for, and every task's container
+/// mounts the same carry directory, so one kept at the top would be first
+/// on `PATH` in a container that cannot run it.
+pub fn native_dir(dir: &Path) -> PathBuf {
+    let (os, arch) = crate::agent::host_platform();
+    dir.join(format!("{os}-{arch}"))
+}
+
+/// What goes first on `PATH` in a container of `platform`: its own native
+/// directory, then what runs anywhere.
+pub fn path_prefix(platform: Option<&(String, String)>) -> String {
+    match platform {
+        Some((os, arch)) => format!("{CARRY_MOUNT}/{os}-{arch}:{CARRY_MOUNT}"),
+        None => CARRY_MOUNT.to_string(),
+    }
+}
+
+/// Remove `<dir>/<name>` and its stamp: a copy left where this name used
+/// to be kept, which would otherwise still be found on `PATH`. A running
+/// copy keeps its inode. The caller holds `lock`.
+pub fn retire(dir: &Path, name: &str) {
+    let old = dir.join(name);
+    if old.is_symlink() || old.is_file() {
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::remove_file(dir.join(format!("{name}.version")));
+    }
+}
+
+/// A stamp for a directory: its files' names, sizes, modes and times, and
+/// its links' targets, all the way down. A directory's own time only moves
+/// when an entry is added or removed, so it cannot say a file inside was
+/// edited.
+pub fn tree_stamp(dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    fn walk(dir: &Path, rel: &Path, hash: &mut Sha256) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            hash.update(b"unreadable\0");
+            return;
+        };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let rel = rel.join(entry.file_name());
+            hash.update(rel.as_os_str().as_bytes());
+            hash.update([0]);
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                if let Ok(target) = std::fs::read_link(&path) {
+                    hash.update(target.as_os_str().as_bytes());
+                }
+            } else if meta.is_dir() {
+                walk(&path, &rel, hash);
+            } else {
+                hash.update(
+                    format!(
+                        "{}:{}:{}.{}",
+                        meta.len(),
+                        meta.mode(),
+                        meta.mtime(),
+                        meta.mtime_nsec()
+                    )
+                    .as_bytes(),
+                );
+            }
+            hash.update([0]);
+        }
+    }
+    let mut hash = Sha256::new();
+    walk(dir, Path::new(""), &mut hash);
+    let digest = hash.finalize();
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("tree-{hex}")
+}
+
 /// One writer at a time, so a carried file and its version stamp stay a pair.
 pub fn lock(dir: &Path) -> Result<std::fs::File> {
     std::fs::create_dir_all(dir)?;
@@ -182,6 +263,7 @@ pub fn lock(dir: &Path) -> Result<std::fs::File> {
 /// copied next to the name and renamed onto it, so a running copy keeps its
 /// old inode. True when something was copied. The caller holds `lock`.
 pub fn install_file(dir: &Path, name: &str, source: &Path, want: &str) -> Result<bool> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let dest = dir.join(name);
     let stamp_path = dir.join(format!("{name}.version"));
     let have = std::fs::read_to_string(&stamp_path).unwrap_or_default();
@@ -302,6 +384,8 @@ fn native_binary(path: &Path) -> bool {
 #[derive(Debug, Default)]
 pub struct Session {
     pub env: Vec<(String, String)>,
+    /// The container's platform, when the carry list had it asked.
+    pub platform: Option<(String, String)>,
 }
 
 /// Who the session runs as, and where its home is.
@@ -332,6 +416,23 @@ fn identity(runtime: &Runtime, id: &str, home: Option<&str>) -> Option<Identity>
     Some(Identity {
         owner,
         home: home.map(str::to_string).unwrap_or(own_home),
+    })
+}
+
+/// The `HOME` the carry list itself gives the session, if it gives one: a
+/// `~/…` destination is under the home the session will have, not the one
+/// the container started with.
+fn carried_home(paths: &Paths) -> Option<String> {
+    paths.user.carry.iter().find_map(|(name, e)| {
+        if let Some(home) = e.env.get("HOME") {
+            return Some(home.clone());
+        }
+        match kind(name, e) {
+            Ok(Kind::Env(var, dest)) if dest == "HOME" && e.run.is_none() => {
+                std::env::var(var).ok()
+            }
+            _ => None,
+        }
     })
 }
 
@@ -418,6 +519,9 @@ pub fn enter(
     }
     let dir = crate::agent::carry_dir(paths);
     let platform = runtime.platform(id);
+    // the caller's HOME is the one the session gets when it names one
+    let carried_home = carried_home(paths);
+    let home = home.or(carried_home.as_deref());
     let mut who: Option<Option<Identity>> = None;
     for (name, e) in &paths.user.carry {
         let carried = match kind(name, e) {
@@ -461,6 +565,7 @@ pub fn enter(
             Err(err) => ui::note(format!("carry {name}: not carried ({err:#})")),
         }
     }
+    session.platform = platform;
     session
 }
 
@@ -479,7 +584,8 @@ fn tool(
         return Ok(false);
     }
     let real = source.canonicalize().unwrap_or(source.to_path_buf());
-    if real.is_file() && native_binary(&real) {
+    let native = real.is_file() && native_binary(&real);
+    if native {
         let host = crate::agent::host_platform();
         if platform != Some(&host) {
             ui::note(format!(
@@ -490,11 +596,25 @@ fn tool(
         }
     }
     let _lock = lock(dir)?;
-    let want = crate::agent::stamp(&real);
-    let copied = if real.is_dir() {
-        install_dir(dir, dest, &real, &want)?
+    // a native executable is kept under its platform, where only the
+    // containers that can run it look; whichever place this name is not
+    // kept in is cleared, so an earlier kind of copy cannot shadow it
+    let platform_dir = native_dir(dir);
+    let (want, copied) = if real.is_dir() {
+        let want = tree_stamp(&real);
+        retire(&platform_dir, dest);
+        let copied = install_dir(dir, dest, &real, &want)?;
+        (want, copied)
     } else {
-        install_file(dir, dest, &real, &want)?
+        let want = crate::agent::stamp(&real);
+        let (into, other) = if native {
+            (platform_dir.as_path(), dir)
+        } else {
+            (dir, platform_dir.as_path())
+        };
+        retire(other, dest);
+        let copied = install_file(into, dest, &real, &want)?;
+        (want, copied)
     };
     if copied {
         ui::step(format!(
@@ -591,6 +711,60 @@ mod tests {
         assert!(kind("t", &entry("env:X", None, Mode::ReadOnly, None)).is_err());
         assert!(kind("t", &entry("env:", None, Mode::Copy, None)).is_err());
         assert!(kind("t", &entry("/opt/tool", Some("a/b"), Mode::Copy, None)).is_err());
+    }
+
+    #[test]
+    fn an_edit_inside_a_directory_changes_its_stamp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pkg");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/run.js"), "one").unwrap();
+        let first = tree_stamp(&dir);
+        assert_eq!(first, tree_stamp(&dir));
+        // same directory entries, another size: the directory's own time
+        // does not move for this
+        std::fs::write(dir.join("bin/run.js"), "three").unwrap();
+        let second = tree_stamp(&dir);
+        assert_ne!(first, second);
+        // same size, a later time
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.join("bin/run.js"))
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_ne!(second, tree_stamp(&dir));
+    }
+
+    #[test]
+    fn a_native_tool_is_kept_where_only_its_platform_looks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("carry");
+        let host = crate::agent::host_platform();
+        let elf = tmp.path().join("tool");
+        std::fs::write(&elf, [0x7f, b'E', b'L', b'F', 0, 0]).unwrap();
+        // a copy from before native tools had a directory of their own
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t"), "old").unwrap();
+        assert!(tool(&dir, "t", &elf, "t", Some(&host)).unwrap());
+        assert!(native_dir(&dir).join("t").is_file());
+        assert!(
+            !dir.join("t").exists(),
+            "the flat copy would be on every PATH"
+        );
+        // another platform's container: not carried, and nothing of this
+        // host's is on the path it is given
+        let other = ("linux".to_string(), "mips".to_string());
+        assert!(!tool(&dir, "t", &elf, "t", Some(&other)).unwrap());
+        assert_eq!(
+            path_prefix(Some(&other)),
+            "/opt/offshoot/carry/linux-mips:/opt/offshoot/carry"
+        );
+        // a script runs anywhere and stays at the top
+        let script = tmp.path().join("s");
+        std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        assert!(tool(&dir, "s", &script, "s", Some(&other)).unwrap());
+        assert!(dir.join("s").is_file());
     }
 
     #[test]

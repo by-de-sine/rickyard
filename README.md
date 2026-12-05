@@ -344,7 +344,10 @@ credentials are mounted at their host paths with `HOME` set to match.
 copy is carried into the container on entry, version-stamped from the native
 installer's `versions/<x.y.z>` layout, installed by rename onto the name in
 a tool-owned directory mounted read-only at `/opt/offshoot/carry`, and put
-first on `PATH`, so the image's pinned copy is never what runs. "The
+first on `PATH`, so the image's pinned copy is never what runs. Native
+binaries sit in a directory of it named for the host's platform
+(`linux-amd64`), and a container's `PATH` gets only its own platform's, so a
+container of another architecture never finds one it cannot run. "The
 container's copy is too old for the API" is a failure mode every agent
 vendor now has. It happens only when the host and the container are the
 same OS and architecture; on a mismatch, every macOS host included, the
@@ -458,7 +461,10 @@ succeed: a stack that will not stop is named and the task is shelved anyway.
 moved to `<state>/history/<project>--<slug>.<time>/` and deleted from there
 after `[reap] history_days` (30). `history_days = 0` keeps none: the folder
 goes with the task. It is moved, never opened; if it cannot be moved it is
-left where it was and named. Shelving does not touch it. An archiver that
+left where it was and named. So is a folder another worktree shares: the
+folder's name is the agent's own, with every separator a dash, so `a-b/c`
+and `a/b-c` are one folder, and it goes with the last of them. Shelving does
+not touch it. An archiver that
 copies the agent's own directory elsewhere keeps working: it sees the folder
 disappear, as it would for any deleted session, and `<state>/history/` is
 one more directory it can copy.
@@ -493,10 +499,10 @@ cron or a systemd timer is the whole of scheduling it.
 | finding | what | `--fix` |
 |---|---|---|
 | stale | work with no pull request, no commit for `[doctor] quiet_days` (14) | never: only its owner knows |
-| stray files | a merged or closed task `reap` skips because of untracked files (edits to tracked files are work, and are left) | archives them to `<state>/salvage/`, checks the archive, removes them; over 50 MB is left for you |
+| stray files | a merged or closed task `reap` skips because of untracked files (edits to tracked files are work, and are left) | archives them to `<state>/salvage/` (a new archive each time), checks the archive, removes them; a file written while that ran stays; over 50 MB is left for you |
 | routes | a route record whose worktree is gone | removes it and republishes |
 | stacks | containers started with one of offshoot's generated overrides whose worktree is gone (a compose project that only has a similar name is never touched) | removes the containers |
-| images, volumes | dangling images; anonymous volumes nothing uses (a named volume is somebody's) | prunes, removes |
+| images, volumes | dangling images; volumes nothing uses that the runtime itself records as anonymous (a named volume is somebody's, whatever its name) | prunes, removes |
 | branches | a local branch with no worktree whose commits a merged pull request has | deletes the branch |
 | checks | yours: each `[doctor] checks` command, run after the sweep | never |
 

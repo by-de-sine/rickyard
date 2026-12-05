@@ -12,8 +12,15 @@ fn contains(s: &str) -> predicates::str::ContainsPredicate {
     predicate::str::contains(s)
 }
 
+/// The stdout of a command that succeeded.
 fn stdout_of(cmd: &mut assert_cmd::Command) -> String {
     let out = cmd.output().expect("runs");
+    assert!(
+        out.status.success(),
+        "exit {:?}: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -299,6 +306,35 @@ fn a_destroyed_tasks_agent_sessions_are_kept_for_a_while_and_never_read() {
 }
 
 #[test]
+fn a_session_folder_two_tasks_share_is_not_taken_with_one_of_them() {
+    let f = Fixture::new();
+    // the agent names a folder for the working directory with every
+    // separator a dash, so these two are one name
+    f.init_project("a-b");
+    f.init_project("a");
+    f.write_config("[agent]\npreset = \"claude\"\n[reap]\nhistory_days = 0\n");
+    let one = f.task("a-b", "c");
+    let two = f.task("a", "b-c");
+    let sessions = sessions_dir(&f, &one);
+    assert_eq!(sessions, sessions_dir(&f, &two));
+    f.write(&sessions.join("theirs.jsonl"), "x\n");
+    f.cmd()
+        .args(["reap", "--destroy", "--yes", "a-b", "c"])
+        .assert()
+        .success()
+        .stderr(contains("a/b-c keeps its sessions in the same folder"));
+    assert!(!one.exists());
+    assert!(sessions.join("theirs.jsonl").is_file());
+    // the last one to use it takes it
+    f.cmd()
+        .args(["reap", "--destroy", "--yes", "a", "b-c"])
+        .assert()
+        .success()
+        .stderr(contains("agent sessions removed with the task"));
+    assert!(!sessions.exists());
+}
+
+#[test]
 fn a_shelved_task_keeps_its_sessions_where_they_are() {
     let f = Fixture::new();
     f.init_project("alpha");
@@ -516,7 +552,16 @@ fn doctor_finds_what_reap_does_not_take_and_fixes_only_when_told() {
     );
     f.write(
         &f.runtime.join("dangling-volumes"),
-        &format!("{}\nalpha_named_cache\n", "a".repeat(64)),
+        &format!(
+            "{}\n{}\nalpha_named_cache\n",
+            "a".repeat(64),
+            "b".repeat(64)
+        ),
+    );
+    // the second is named by someone, for all that its name looks generated
+    f.write(
+        &f.runtime.join("anonymous-volumes"),
+        &format!("{}\n", "a".repeat(64)),
     );
     let prs = f.tmp.path().join("prs.json");
     let pr = |n: u32, branch: &str, sha: &str| {
@@ -735,7 +780,7 @@ fn the_carry_list_brings_tools_files_and_variables_into_a_task() {
             "echo path=$PATH; echo tok=$INSIDE_TOKEN; echo upd=$REVIEW_NO_UPDATE; echo unset=[$NOT_SET_ANYWHERE]",
         ]),
     );
-    assert!(out.contains("path=/opt/offshoot/carry:"), "{out}");
+    assert!(out.contains("/opt/offshoot/carry:"), "{out}");
     assert!(out.contains("tok=s3cret"), "{out}");
     assert!(out.contains("upd=1"), "{out}");
     assert!(out.contains("unset=[]"), "{out}");
@@ -789,7 +834,7 @@ fn the_carry_list_brings_tools_files_and_variables_into_a_task() {
     with_agent.push_str("[agent]\ncommand = \"fake-agent\"\n");
     f.write_config(&with_agent);
     let out = stdout_of(f.cmd().args(["agent", "alpha", "t1"]));
-    assert!(out.contains("path=/opt/offshoot/carry:"), "{out}");
+    assert!(out.contains("/opt/offshoot/carry:"), "{out}");
     assert_eq!(f.read(&inside), "{}\n");
 }
 

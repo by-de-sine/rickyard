@@ -38,6 +38,29 @@ pub fn sessions(paths: &Paths, task: &Task) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// Another worktree whose sessions are in the same folder, by its label.
+/// The folder's name is the agent's own encoding of the working directory,
+/// and that encoding is not one-to-one: `a-b/c` and `a/b-c` are the same
+/// name. A folder two tasks write to is not the reaped one's to take.
+pub fn shared_with(paths: &Paths, task: &Task, sessions: &Path) -> Option<String> {
+    let agent = crate::agent::resolve(&paths.user.agent).ok()?;
+    for project in crate::layout::projects(&paths.root).ok()? {
+        let mut others: Vec<Task> = project
+            .task(crate::layout::INTEGRATION_DIR)
+            .into_iter()
+            .collect();
+        others.extend(project.tasks().unwrap_or_default());
+        for other in others {
+            if other.dir != task.dir
+                && crate::agent::sessions_dir(&agent, &other.dir).as_deref() == Some(sessions)
+            {
+                return Some(other.label());
+            }
+        }
+    }
+    None
+}
+
 /// Called once the task's worktree is gone, with the folder found before
 /// it went. Never fails the reap: a folder that cannot be moved stays where
 /// it is and is named.

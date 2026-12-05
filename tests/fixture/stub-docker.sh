@@ -7,7 +7,8 @@
 #   STUB_CREATED_ONCE=1 (first up leaves app wedged in `created`)
 #   STUB_PLATFORM="linux amd64"
 # For `doctor`: dangling images and volumes are the lines of the files
-# dangling-images and dangling-volumes, and a container's compose labels are
+# dangling-images and dangling-volumes (the anonymous ones are also in
+# anonymous-volumes), and a container's compose labels are
 # what `compose up` was called with.
 d="${STUB_RUNTIME_DIR:?}"; mkdir -p "$d"
 echo "docker $*" >> "$d/calls.log"
@@ -109,7 +110,18 @@ case "$cmd" in
     case "$1" in
       ls) cat "$d/dangling-volumes" 2>/dev/null;;
       rm) rm -f "$d/dangling-volumes";;
-      inspect) [ -e "$d/volume.$2" ] && echo "$2" || { echo "no such volume" >&2; exit 1; } ;;
+      inspect)
+        for n in "$@"; do :; done   # the name is the last argument
+        if grep -qx "$n" "$d/dangling-volumes" 2>/dev/null; then
+          # anonymous only where the runtime says so, whatever the name
+          if grep -qx "$n" "$d/anonymous-volumes" 2>/dev/null; then
+            echo "{\"Name\":\"$n\",\"Labels\":{},\"Anonymous\":true}"
+          else
+            echo "{\"Name\":\"$n\",\"Labels\":{}}"
+          fi
+        elif [ -e "$d/volume.$n" ]; then echo "$n"
+        else echo "no such volume" >&2; exit 1
+        fi ;;
       *) [ -e "$d/volume.$2" ] && { echo "volume already exists" >&2; exit 125; }
          touch "$d/volume.$2"; echo "$2" ;;
     esac;;

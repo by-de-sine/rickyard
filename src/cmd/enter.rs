@@ -56,12 +56,12 @@ pub fn running_app(paths: &Paths, p: &Prepared) -> Result<String> {
     }
 }
 
-/// `sh -c` text that puts the carry directory first on `PATH` and runs the
-/// rest of the line.
-pub fn with_carry_path() -> String {
+/// `sh -c` text that puts the carry directory first on `PATH`, for a
+/// container of `platform`, and runs the rest of the line.
+pub fn with_carry_path(platform: Option<&(String, String)>) -> String {
     format!(
         "export PATH=\"{}:$PATH\"; exec \"$@\"",
-        crate::agent::CARRY_MOUNT
+        carry::path_prefix(platform)
     )
 }
 

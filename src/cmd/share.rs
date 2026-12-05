@@ -48,12 +48,20 @@ pub fn run(paths: &Paths, args: ShareArgs) -> Result<()> {
     };
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let out = dir.join(&name);
+    // the bundle is written over whatever is at `out`; the page itself, by
+    // any name that reaches it, is the one file that must not be
+    if out.canonicalize().is_ok_and(|o| o == src) {
+        bail!(
+            "{} is the page itself; give the bundle another name or --dir",
+            out.display()
+        );
+    }
 
     let html =
         std::fs::read_to_string(&src).with_context(|| format!("reading {}", src.display()))?;
     let base = src.parent().unwrap_or(Path::new("."));
     let html = inline_local(&html, base);
-    let (html, fonts) = inline_google_fonts(html);
+    let (html, fonts) = inline_google_fonts(html, &fetch);
     let title = src
         .file_stem()
         .map(|s| s.to_string_lossy().replace('-', " "))
@@ -106,8 +114,12 @@ impl Tag {
     }
 }
 
-/// Every opening tag, in order. Comments, and the bodies of `<script>` and
-/// `<style>`, are skipped: a `<` in there is not markup.
+/// Elements whose body is text, never markup.
+const TEXT_BODIES: [&str; 4] = ["script", "style", "textarea", "title"];
+
+/// Every opening tag, in order. Comments, and the bodies of `<script>`,
+/// `<style>`, `<textarea>` and `<title>`, are skipped: a `<` in there is
+/// not markup.
 fn tags(html: &str) -> Vec<Tag> {
     let bytes = html.as_bytes();
     let lower = html.to_ascii_lowercase();
@@ -189,7 +201,7 @@ fn tags(html: &str) -> Vec<Tag> {
             break;
         };
         i = end;
-        if name == "script" || name == "style" {
+        if TEXT_BODIES.contains(&name.as_str()) {
             let close = format!("</{name}");
             if let Some(e) = lower[end..].find(&close) {
                 i = end + e;
@@ -226,9 +238,41 @@ fn is_inert(url: &str) -> bool {
 /// be able to pull in a file from elsewhere on the machine.
 fn under_base(base: &Path, rel: &str) -> Option<PathBuf> {
     let rel = rel.split(['?', '#']).next().unwrap_or(rel);
+    let rel = percent_decode(rel.trim());
     let base = base.canonicalize().ok()?;
     let path = base.join(rel).canonicalize().ok()?;
     (path.is_file() && path.starts_with(&base)).then_some(path)
+}
+
+/// A URL path as the file name it stands for: `my%20photo.png` is
+/// `my photo.png`. A `%` that is not an escape is itself.
+fn percent_decode(path: &str) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes = path.as_bytes();
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    std::ffi::OsString::from_vec(out)
+}
+
+/// An attribute as it was, for a tag that is written out again.
+fn attr_text(k: &str, v: &str) -> String {
+    if v.is_empty() {
+        format!(" {k}")
+    } else {
+        format!(" {k}=\"{}\"", v.replace('"', "&quot;"))
+    }
 }
 
 fn mime(path: &Path) -> Option<&'static str> {
@@ -290,26 +334,55 @@ fn inline_local(html: &str, base: &Path) -> String {
                     .filter(|h| stylesheet && !is_remote(h))
                     .and_then(|h| under_base(base, h))
                     .and_then(|p| std::fs::read_to_string(p).ok())
-                    .map(|css| (tag.end, format!("<style>\n{css}\n</style>")))
+                    .map(|css| {
+                        // only under the condition the link had
+                        let media = tag
+                            .attr("media")
+                            .filter(|m| !m.trim().is_empty())
+                            .map(|m| attr_text("media", m))
+                            .unwrap_or_default();
+                        (
+                            tag.end,
+                            format!("<style{media}>\n{}\n</style>", css_in_style(&css)),
+                        )
+                    })
             }
             "script" => tag
                 .attr("src")
                 .filter(|s| !is_remote(s))
                 .and_then(|s| under_base(base, s))
                 .and_then(|p| std::fs::read_to_string(p).ok())
-                // an inlined `</script>` would end the element early
-                .filter(|js| !js.to_ascii_lowercase().contains("</script"))
                 .and_then(|js| {
                     let close = lower[tag.end..].find("</script")?;
                     let after = html[tag.end + close..].find('>')?;
+                    let end = tag.end + close + after + 1;
+                    // `defer`, `async` and modules run when an external
+                    // script would, and an inline one does not; and an
+                    // inlined `</script>` would end the element early. Those
+                    // keep their tag and carry the source as a data URL.
+                    let scheduled = tag.attrs.iter().any(|(k, v)| {
+                        k == "defer" || k == "async" || (k == "type" && v.trim() == "module")
+                    });
+                    if scheduled || js.to_ascii_lowercase().contains("</script") {
+                        let mut rebuilt = String::from("<script");
+                        for (k, v) in &tag.attrs {
+                            if k == "src" {
+                                rebuilt.push_str(&format!(
+                                    " src=\"data:text/javascript;base64,{}\"",
+                                    base64(js.as_bytes())
+                                ));
+                            } else if k != "integrity" {
+                                rebuilt.push_str(&attr_text(k, v));
+                            }
+                        }
+                        rebuilt.push_str("></script>");
+                        return Some((end, rebuilt));
+                    }
                     let kind = tag
                         .attr("type")
-                        .map(|t| format!(" type=\"{t}\""))
+                        .map(|t| attr_text("type", t))
                         .unwrap_or_default();
-                    Some((
-                        tag.end + close + after + 1,
-                        format!("<script{kind}>\n{js}\n</script>"),
-                    ))
+                    Some((end, format!("<script{kind}>\n{js}\n</script>")))
                 }),
             "img" => tag
                 .attr("src")
@@ -326,10 +399,8 @@ fn inline_local(html: &str, base: &Path) -> String {
                             ));
                         } else if k == "srcset" {
                             // the candidates are files this bundle does not carry
-                        } else if v.is_empty() {
-                            rebuilt.push_str(&format!(" {k}"));
                         } else {
-                            rebuilt.push_str(&format!(" {k}=\"{}\"", v.replace('"', "&quot;")));
+                            rebuilt.push_str(&attr_text(k, v));
                         }
                     }
                     rebuilt.push('>');
@@ -347,6 +418,22 @@ fn inline_local(html: &str, base: &Path) -> String {
     out
 }
 
+/// CSS as the body of a `<style>`: the element ends at the first `</style`,
+/// even inside a CSS string, so that sequence is written with an escaped
+/// slash, which CSS reads as the same character.
+fn css_in_style(css: &str) -> String {
+    let lower = css.to_ascii_lowercase();
+    let mut out = String::with_capacity(css.len());
+    let mut at = 0;
+    while let Some(i) = lower[at..].find("</style") {
+        out.push_str(&css[at..at + i]);
+        out.push_str("<\\/");
+        at += i + 2;
+    }
+    out.push_str(&css[at..]);
+    out
+}
+
 fn fetch(url: &str, browser: bool) -> Option<Vec<u8>> {
     let mut cmd = Command::new("curl");
     cmd.args(["-fsSL", "--max-time", "45"]);
@@ -359,8 +446,10 @@ fn fetch(url: &str, browser: bool) -> Option<Vec<u8>> {
 }
 
 /// The characters the page shows: its text, with markup, styles and scripts
-/// set aside.
-fn used_chars(html: &str) -> String {
+/// set aside and character references read as what they stand for. `None`
+/// when a reference is not one this knows: a font cut down without its
+/// character would show a gap, so such a page keeps the whole face.
+fn used_chars(html: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
     let mut text = String::new();
     let mut at = 0;
@@ -381,11 +470,77 @@ fn used_chars(html: &str) -> String {
             .unwrap_or(html.len());
     }
     text.push_str(&html[at..]);
+    let text = decode_references(&text)?;
     let set: BTreeSet<char> = text
         .chars()
         .filter(|c| !matches!(c, '\n' | '\r' | '\t'))
         .collect();
-    set.into_iter().collect()
+    Some(set.into_iter().collect())
+}
+
+/// `&copy;`, `&#169;` and `&#xa9;` as the character. `None` for a named
+/// reference outside the common ones below.
+fn decode_references(text: &str) -> Option<String> {
+    const NAMED: &[(&str, char)] = &[
+        ("amp", '&'),
+        ("lt", '<'),
+        ("gt", '>'),
+        ("quot", '"'),
+        ("apos", '\''),
+        ("nbsp", '\u{a0}'),
+        ("copy", '©'),
+        ("reg", '®'),
+        ("trade", '™'),
+        ("mdash", '—'),
+        ("ndash", '–'),
+        ("hellip", '…'),
+        ("lsquo", '‘'),
+        ("rsquo", '’'),
+        ("ldquo", '“'),
+        ("rdquo", '”'),
+        ("bull", '•'),
+        ("middot", '·'),
+        ("times", '×'),
+        ("deg", '°'),
+        ("euro", '€'),
+        ("pound", '£'),
+        ("laquo", '«'),
+        ("raquo", '»'),
+        ("larr", '←'),
+        ("rarr", '→'),
+    ];
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 1..];
+        let end = tail
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '#'))
+            .map(|(n, _)| n)
+            .unwrap_or(tail.len());
+        let name = &tail[..end];
+        let terminated = tail[end..].starts_with(';');
+        if name.is_empty() || !terminated {
+            // a bare ampersand, or text that only looks like a reference
+            out.push('&');
+            rest = tail;
+            continue;
+        }
+        let ch = if let Some(num) = name.strip_prefix('#') {
+            let code = match num.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => num.parse::<u32>().ok()?,
+            };
+            char::from_u32(code)?
+        } else {
+            NAMED.iter().find(|(n, _)| *n == name)?.1
+        };
+        out.push(ch);
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// Cut a woff2 down to `chars`; the original when no subsetter is at hand.
@@ -397,9 +552,10 @@ fn subset(raw: &[u8], chars: &str) -> Vec<u8> {
     } else {
         return raw.to_vec();
     };
-    let dir = std::env::temp_dir().join(format!("offshoot-share-{}", std::process::id()));
+    let Some(dir) = private_dir() else {
+        return raw.to_vec();
+    };
     let cut = (|| -> Option<Vec<u8>> {
-        std::fs::create_dir_all(&dir).ok()?;
         let (src, dst, txt) = (dir.join("f.woff2"), dir.join("o.woff2"), dir.join("c.txt"));
         std::fs::write(&src, raw).ok()?;
         std::fs::write(&txt, chars).ok()?;
@@ -421,6 +577,29 @@ fn subset(raw: &[u8], chars: &str) -> Vec<u8> {
     })();
     let _ = std::fs::remove_dir_all(&dir);
     cut.unwrap_or_else(|| raw.to_vec())
+}
+
+/// A new directory only this user can enter. It is created, never adopted:
+/// a directory someone else put at a guessable name in a shared temporary
+/// directory could hold links that the writes below would follow.
+fn private_dir() -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    for attempt in 0..16 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "offshoot-share-{}-{nanos:x}-{attempt}",
+            std::process::id()
+        ));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Some(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 /// One `@font-face` from the font service's stylesheet.
@@ -483,53 +662,81 @@ fn latin_faces(css: &str) -> Vec<Face> {
     out
 }
 
-/// Replace the page's Google Fonts link with the faces themselves. Returns
-/// the page and, when fonts were embedded, their size before and after
-/// cutting down.
-fn inline_google_fonts(html: String) -> (String, Option<(usize, usize)>) {
+/// Replace the page's Google Fonts links with the faces themselves. Each
+/// stylesheet is taken on its own, and its link goes only when every latin
+/// face it names was embedded: one that could not be fetched stays a link,
+/// so the bundle is reported as still loading it. Returns the page and,
+/// when fonts were embedded, their size before and after cutting down.
+fn inline_google_fonts(
+    html: String,
+    fetch: &dyn Fn(&str, bool) -> Option<Vec<u8>>,
+) -> (String, Option<(usize, usize)>) {
     let all = tags(&html);
-    let Some(link) = all.iter().find(|t| {
+    let is_sheet = |t: &Tag| {
         t.name == "link"
             && t.attr("href")
-                .is_some_and(|h| h.starts_with("https://fonts.googleapis.com/css2"))
-    }) else {
-        return (html, None);
+                .is_some_and(|h| h.starts_with("https://fonts.googleapis.com/css"))
     };
-    let href = link.attr("href").unwrap_or_default().replace("&amp;", "&");
-    let Some(css) = fetch(&href, true).and_then(|b| String::from_utf8(b).ok()) else {
+    if !all.iter().any(is_sheet) {
         return (html, None);
-    };
+    }
     let chars = used_chars(&html);
     let (mut before, mut after) = (0, 0);
     let mut faces = Vec::new();
-    for face in latin_faces(&css) {
-        let Some(raw) = fetch(&face.url, false) else {
+    // the tags that go: the stylesheets wholly embedded
+    let mut gone = Vec::new();
+    let mut kept = 0;
+    for link in all.iter().filter(|t| is_sheet(t)) {
+        let href = link.attr("href").unwrap_or_default().replace("&amp;", "&");
+        let wanted = fetch(&href, true)
+            .and_then(|b| String::from_utf8(b).ok())
+            .map(|css| latin_faces(&css))
+            .unwrap_or_default();
+        let mut embedded = Vec::new();
+        let (mut raw_size, mut cut_size) = (0, 0);
+        for face in &wanted {
+            let Some(raw) = fetch(&face.url, false) else {
+                break;
+            };
+            let cut = match &chars {
+                Some(chars) => subset(&raw, chars),
+                None => raw.clone(),
+            };
+            raw_size += raw.len();
+            cut_size += cut.len();
+            embedded.push(format!(
+                "@font-face{{font-family:'{}';font-style:{};font-weight:{};font-display:swap;\
+                 src:url(data:font/woff2;base64,{}) format('woff2')}}",
+                face.family,
+                face.style,
+                face.weight,
+                base64(&cut)
+            ));
+        }
+        if wanted.is_empty() || embedded.len() != wanted.len() {
+            kept += 1;
             continue;
-        };
-        let cut = subset(&raw, &chars);
-        before += raw.len();
-        after += cut.len();
-        faces.push(format!(
-            "@font-face{{font-family:'{}';font-style:{};font-weight:{};font-display:swap;\
-             src:url(data:font/woff2;base64,{}) format('woff2')}}",
-            face.family,
-            face.style,
-            face.weight,
-            base64(&cut)
-        ));
+        }
+        before += raw_size;
+        after += cut_size;
+        faces.extend(embedded);
+        gone.push(link.start);
     }
     if faces.is_empty() {
         return (html, None);
     }
-    // the font links, and the preconnects that only served them, go
+    // the embedded stylesheets go, and the preconnects that only served
+    // them once no stylesheet is left to need one
     let mut stripped = String::with_capacity(html.len());
     let mut at = 0;
     for tag in &all {
-        let font_host = tag.name == "link"
+        let preconnect = kept == 0
+            && tag.name == "link"
+            && !is_sheet(tag)
             && tag.attr("href").is_some_and(|h| {
                 h.contains("fonts.googleapis.com") || h.contains("fonts.gstatic.com")
             });
-        if font_host && tag.start >= at {
+        if (gone.contains(&tag.start) || preconnect) && tag.start >= at {
             stripped.push_str(&html[at..tag.start]);
             at = tag.end;
         }
@@ -624,24 +831,46 @@ fn leftovers(html: &str) -> (Vec<String>, Vec<String>) {
             }
         }
     }
-    // stylesheets: url(...) and @import, inline now
-    let mut rest = html;
-    while let Some(i) = rest.find("url(") {
-        let tail = &rest[i + 4..];
-        let end = tail.find(')').unwrap_or(tail.len());
-        let url = tail[..end].trim().trim_matches(['\'', '"']);
-        note(url);
-        rest = &tail[end..];
-    }
-    let mut rest = html;
-    while let Some(i) = rest.find("@import") {
-        let tail = rest[i + 7..].trim_start();
-        if let Some(quote) = tail.chars().next().filter(|c| *c == '"' || *c == '\'') {
-            if let Some(end) = tail[1..].find(quote) {
-                note(&tail[1..1 + end]);
+    // stylesheets, inline now: `url(...)` and `@import` where CSS is read,
+    // which is a `<style>` body or a `style` attribute and nowhere else
+    let lower = html.to_ascii_lowercase();
+    let mut sheets: Vec<&str> = Vec::new();
+    for tag in tags(html) {
+        if tag.name == "style" {
+            let end = lower[tag.end..]
+                .find("</style")
+                .map(|e| tag.end + e)
+                .unwrap_or(html.len());
+            sheets.push(&html[tag.end..end]);
+        }
+        if let Some(i) = tag.attrs.iter().position(|(k, _)| k == "style") {
+            // the value as it stands in the source, so it borrows from `html`
+            let value = &tag.attrs[i].1;
+            if let Some(off) = html[tag.start..tag.end].find(value.as_str()) {
+                sheets.push(&html[tag.start + off..tag.start + off + value.len()]);
             }
         }
-        rest = &rest[i + 7..];
+    }
+    for css in sheets {
+        // CSS keywords are matched whatever their case; values keep theirs
+        let low = css.to_ascii_lowercase();
+        let mut at = 0;
+        while let Some(i) = low[at..].find("url(") {
+            let from = at + i + 4;
+            let end = css[from..].find(')').map(|e| from + e).unwrap_or(css.len());
+            note(css[from..end].trim().trim_matches(['\'', '"']));
+            at = end;
+        }
+        let mut at = 0;
+        while let Some(i) = low[at..].find("@import") {
+            at += i + 7;
+            let tail = css[at..].trim_start();
+            if let Some(quote) = tail.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                if let Some(end) = tail[1..].find(quote) {
+                    note(&tail[1..1 + end]);
+                }
+            }
+        }
     }
     (remote.into_iter().collect(), dangling.into_iter().collect())
 }
@@ -738,9 +967,125 @@ mod tests {
     #[test]
     fn the_characters_a_page_shows_exclude_its_scripts() {
         assert_eq!(
-            used_chars("<p>ab</p><script>zzz</script><b>a c</b>"),
-            " abc"
+            used_chars("<p>ab</p><script>zzz</script><b>a c</b>").as_deref(),
+            Some(" abc")
         );
+    }
+
+    #[test]
+    fn character_references_are_the_characters_they_stand_for() {
+        assert_eq!(
+            used_chars("<p>&copy; &#169;&#xA9; a&amp;b R&D</p>").as_deref(),
+            Some(" &DRab©")
+        );
+        // one this does not know: the page keeps its whole font
+        assert_eq!(used_chars("<p>&CounterClockwiseContourIntegral;</p>"), None);
+    }
+
+    #[test]
+    fn a_stylesheet_keeps_its_condition_and_cannot_close_its_element() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("print.css"),
+            "p::after{content:\"</STYLE>\"}",
+        )
+        .unwrap();
+        let out = inline_local(
+            "<link rel=stylesheet media=print href=print.css><p>x</p>",
+            tmp.path(),
+        );
+        assert!(
+            out.starts_with("<style media=\"print\">\np::after{content:\"<\\/STYLE>\"}\n</style>"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_deferred_script_stays_deferred() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("app.js"), "go()").unwrap();
+        std::fs::write(tmp.path().join("tail.js"), "'</script>'").unwrap();
+        let out = inline_local(
+            "<script defer src=\"app.js\"></script><script src=tail.js></script>",
+            tmp.path(),
+        );
+        assert_eq!(
+            out,
+            "<script defer src=\"data:text/javascript;base64,Z28oKQ==\"></script>\
+             <script src=\"data:text/javascript;base64,Jzwvc2NyaXB0Pic=\"></script>"
+        );
+        assert_eq!(leftovers(&out), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_file_name_is_read_out_of_its_url_and_text_is_not_markup() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("my photo.png"), [1u8]).unwrap();
+        std::fs::write(tmp.path().join("dot.png"), [1u8]).unwrap();
+        let html = "<img src=\"my%20photo.png\"><textarea><img src=\"dot.png\"></textarea>";
+        let out = inline_local(html, tmp.path());
+        assert!(
+            out.starts_with("<img src=\"data:image/png;base64,AQ==\">"),
+            "{out}"
+        );
+        assert!(
+            out.ends_with("<textarea><img src=\"dot.png\"></textarea>"),
+            "{out}"
+        );
+        assert_eq!(leftovers(&out), (vec![], vec![]));
+    }
+
+    #[test]
+    fn only_css_is_read_as_css_and_in_any_case() {
+        let html = "<p>Use url(example.png) here.</p><!-- url(c.png) -->\
+                    <script>let s = 'url(s.png)';</script>\
+                    <style>body{background:URL(https://example.com/bg.png)}\
+                    @IMPORT 'more.css';</style><p style=\"background:url(p.png)\">x</p>";
+        let (remote, dangling) = leftovers(html);
+        assert_eq!(remote, ["https://example.com/bg.png"]);
+        assert_eq!(dangling, ["more.css", "p.png"]);
+    }
+
+    #[test]
+    fn each_font_stylesheet_is_embedded_or_left_as_a_link() {
+        let sheet = |family: &str| {
+            format!(
+                "/* latin */\n@font-face {{\n  font-family: '{family}';\n  \
+                 src: url(https://fonts.gstatic.com/s/{family}.woff2) format('woff2');\n}}\n"
+            )
+        };
+        let html = "<head><link rel=preconnect href=\"https://fonts.gstatic.com\">\
+                    <link rel=stylesheet href=\"https://fonts.googleapis.com/css2?family=Inter\">\
+                    <link rel=stylesheet href=\"https://fonts.googleapis.com/css2?family=Roboto\">\
+                    </head><p>&unknownreference;</p>"
+            .to_string();
+        // Roboto's file cannot be fetched
+        let fetch = |url: &str, _: bool| -> Option<Vec<u8>> {
+            match url {
+                u if u.ends_with("family=Inter") => Some(sheet("Inter").into_bytes()),
+                u if u.ends_with("family=Roboto") => Some(sheet("Roboto").into_bytes()),
+                u if u.ends_with("Inter.woff2") => Some(b"font".to_vec()),
+                _ => None,
+            }
+        };
+        let (out, sizes) = inline_google_fonts(html.clone(), &fetch);
+        assert_eq!(sizes, Some((4, 4)));
+        assert!(out.contains("font-family:'Inter'"), "{out}");
+        assert!(!out.contains("family=Inter"), "{out}");
+        assert!(out.contains("family=Roboto"), "{out}");
+        assert!(out.contains("rel=preconnect"), "{out}");
+        let (remote, _) = leftovers(&out);
+        assert_eq!(remote, ["https://fonts.googleapis.com/css2?family=Roboto"]);
+        // with both fetched, nothing of the font service is left
+        let fetch = |url: &str, _: bool| -> Option<Vec<u8>> {
+            match url {
+                u if u.ends_with("family=Inter") => Some(sheet("Inter").into_bytes()),
+                u if u.ends_with("family=Roboto") => Some(sheet("Roboto").into_bytes()),
+                _ => Some(b"font".to_vec()),
+            }
+        };
+        let (out, _) = inline_google_fonts(html, &fetch);
+        assert_eq!(leftovers(&out), (vec![], vec![]));
     }
 
     #[test]

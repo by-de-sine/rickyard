@@ -15,6 +15,8 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: UpArgs) -> Result<()> {
     let task = resolve::resolve(ctx, &args.names, "up", ProjectAlone::OneTaskPrompt)?;
     crate::shelf::unshelve(paths, &task)?;
     let prepared = stack::prepare(paths, &task)?;
+    // said here, in the foreground, and not only in the worker's log
+    crate::carry::validate(paths)?;
     let seeds = secrets::resolve(paths, &task.project.name)?;
     secrets::confirm_first(paths, &task.project.name, &seeds)?;
     router::publish(paths)?;

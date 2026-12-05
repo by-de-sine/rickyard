@@ -344,7 +344,10 @@ pub fn carry(paths: &Paths, agent: &Agent, runtime: &Runtime, container: &str) -
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| agent.command.clone());
     let want = stamp(&binary);
-    if crate::carry::install_file(&dir, &name, &binary, &want)? {
+    // under this platform's directory: a container of another platform
+    // mounts the same carry directory and must not find this copy on PATH
+    crate::carry::retire(&dir, &name);
+    if crate::carry::install_file(&crate::carry::native_dir(&dir), &name, &binary, &want)? {
         ui::step(format!(
             "carrying the host's {name} ({want}) into the container"
         ));
@@ -358,7 +361,8 @@ pub fn carry_self(paths: &Paths) -> Result<()> {
     let dir = carry_dir(paths);
     let _lock = crate::carry::lock(&dir)?;
     let want = format!("{}-{}", env!("CARGO_PKG_VERSION"), stamp(&exe));
-    crate::carry::install_file(&dir, crate::ui::BIN, &exe, &want)?;
+    crate::carry::retire(&dir, crate::ui::BIN);
+    crate::carry::install_file(&crate::carry::native_dir(&dir), crate::ui::BIN, &exe, &want)?;
     Ok(())
 }
 

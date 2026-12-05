@@ -38,10 +38,6 @@ use crate::{git, launch, routes, stack, trust};
 pub const IDLE_HOURS: f64 = 8.0;
 /// `--idlest` never takes a stack used this recently.
 const IDLEST_FLOOR_HOURS: f64 = 0.5;
-/// How many uncommitted files are dated; past this the newest of the first
-/// few thousand is close enough.
-const MAX_EDITS: usize = 5000;
-
 fn marker(paths: &Paths, project: &str, slug: &str) -> PathBuf {
     paths
         .state
@@ -84,24 +80,32 @@ fn mtime(path: &Path) -> Option<u64> {
 }
 
 /// The newest modification time under `dir`, a few levels down. Names and
-/// times only.
-fn newest_under(dir: &Path, depth: u32) -> Option<u64> {
+/// times only. A folder that is not there has no sessions; one that cannot
+/// be read is an error, because "could not look" is not "nothing recent".
+fn newest_under(dir: &Path, depth: u32) -> std::io::Result<Option<u64>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
     let mut newest = None;
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+    for entry in entries {
+        let entry = entry?;
         let path = entry.path();
-        let kind = entry.file_type().ok()?;
-        let at = if kind.is_dir() && depth > 0 {
-            newest_under(&path, depth - 1)
+        let at = if entry.file_type()?.is_dir() && depth > 0 {
+            newest_under(&path, depth - 1)?
         } else {
             mtime(&path)
         };
         newest = newest.max(at);
     }
-    newest
+    Ok(newest)
 }
 
 /// The newest uncommitted file's time: edits nobody has committed yet.
+/// Every entry is looked at; the newest edit may be the last one listed.
 fn newest_edit(worktree: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
     let out = Command::new("git")
         .arg("-C")
         .arg(worktree)
@@ -114,7 +118,6 @@ fn newest_edit(worktree: &Path) -> Option<u64> {
     }
     let mut newest = None;
     let mut entries = out.stdout.split(|b| *b == 0);
-    let mut seen = 0;
     while let Some(entry) = entries.next() {
         if entry.len() < 4 {
             continue;
@@ -123,22 +126,22 @@ fn newest_edit(worktree: &Path) -> Option<u64> {
         if matches!(entry[0], b'R' | b'C') {
             entries.next();
         }
-        let path = String::from_utf8_lossy(&entry[3..]).into_owned();
+        let path = std::ffi::OsStr::from_bytes(&entry[3..]);
         newest = newest.max(mtime(&worktree.join(path)));
-        seen += 1;
-        if seen >= MAX_EDITS {
-            break;
-        }
     }
     newest
 }
 
-/// When the task was last used, and which signal said so.
-fn last_use(paths: &Paths, task: &Task) -> Option<(u64, &'static str)> {
-    let agent = crate::agent::resolve(&paths.user.agent)
+/// When the task was last used, and which signal said so. An error when a
+/// signal that exists could not be read: the caller keeps such a stack.
+fn last_use(paths: &Paths, task: &Task) -> std::io::Result<Option<(u64, &'static str)>> {
+    let agent = match crate::agent::resolve(&paths.user.agent)
         .ok()
         .and_then(|a| crate::agent::sessions_dir(&a, &task.dir))
-        .and_then(|d| newest_under(&d, 3));
+    {
+        Some(dir) => newest_under(&dir, 3)?,
+        None => None,
+    };
     let commit = git::probe(&task.dir, &["log", "-1", "--format=%ct"])
         .and_then(|t| t.trim().parse::<u64>().ok());
     let edit = newest_edit(&task.dir);
@@ -146,7 +149,7 @@ fn last_use(paths: &Paths, task: &Task) -> Option<(u64, &'static str)> {
         .iter()
         .filter_map(|p| mtime(p))
         .max();
-    [
+    Ok([
         (agent, "agent"),
         (edit, "edit"),
         (commit, "commit"),
@@ -154,7 +157,7 @@ fn last_use(paths: &Paths, task: &Task) -> Option<(u64, &'static str)> {
     ]
     .into_iter()
     .filter_map(|(at, signal)| at.map(|at| (at, signal)))
-    .max_by_key(|(at, _)| *at)
+    .max_by_key(|(at, _)| *at))
 }
 
 /// `[sleep] busy`: exit 0 means in use.
@@ -251,10 +254,15 @@ pub fn run(paths: &Paths, args: SleepArgs) -> Result<()> {
             let Some(prepared) = running(paths, &task) else {
                 continue;
             };
-            let used = last_use(paths, &task);
+            let (used, unread) = match last_use(paths, &task) {
+                Ok(used) => (used, None),
+                Err(e) => (None, Some(e)),
+            };
             let idle = used.map(|(at, _)| now().saturating_sub(at) as f64 / 3600.0);
             let (action, reason) = if launch::in_progress(&task.dir).is_some() {
                 ("keep", "still coming up".to_string())
+            } else if let Some(e) = unread {
+                ("keep", format!("its last use could not be read ({e})"))
             } else if busy(paths, &task) {
                 ("keep", "in use ([sleep] busy)".to_string())
             } else {
@@ -289,10 +297,9 @@ pub fn run(paths: &Paths, args: SleepArgs) -> Result<()> {
             .iter()
             .enumerate()
             .filter(|(_, (_, e))| e.reason == "not the idlest")
-            .max_by(|a, b| {
-                let (x, y) = (a.1 .1.idle_hours, b.1 .1.idle_hours);
-                x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal)
-            })
+            // by the time itself: the hours shown are rounded, and two
+            // stacks minutes apart would tie
+            .min_by_key(|(_, (_, e))| e.last_used.unwrap_or(u64::MAX))
             .map(|(i, _)| i);
         if let Some(i) = pick {
             let e = &mut found[i].1;
@@ -311,6 +318,19 @@ pub fn run(paths: &Paths, args: SleepArgs) -> Result<()> {
                 entry.reason = "started coming up".to_string();
                 continue;
             }
+            // and it could have been used: the other stacks were looked at
+            // in between, and a hook or a slow disk makes that a while
+            let again = last_use(paths, &prepared.task);
+            let used_since = match &again {
+                Ok(Some((at, _))) => Some(*at) > entry.last_used,
+                Ok(None) => false,
+                Err(_) => true,
+            };
+            if used_since || busy(paths, &prepared.task) {
+                entry.action = "keep".to_string();
+                entry.reason = "used since it was looked at".to_string();
+                continue;
+            }
             if !args.json {
                 ui::step(format!(
                     "stopping {} ({})",
@@ -318,11 +338,12 @@ pub fn run(paths: &Paths, args: SleepArgs) -> Result<()> {
                     entry.reason
                 ));
             }
-            // marked first: `down` clears a marker, and a marker with the
-            // stack still up only means the next `sh` finds it running
-            match prepared
-                .down(paths, false)
-                .and_then(|()| mark(paths, &prepared.task, entry.idle_hours.unwrap_or_default()))
+            // Marked first, and the stack stopped only once it is: a
+            // stopped stack with no marker is one `sh` would refuse to
+            // wake. A marker beside a stack that did not stop, or stopped
+            // halfway, only means the next `sh` brings it up again.
+            match mark(paths, &prepared.task, entry.idle_hours.unwrap_or_default())
+                .and_then(|()| prepared.down_asleep(paths))
             {
                 Ok(()) => {}
                 Err(e) => {

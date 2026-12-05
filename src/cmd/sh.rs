@@ -90,7 +90,7 @@ fn enter_container(paths: &Paths, p: &stack::Prepared, rest: &[String]) -> Resul
         let mut v = vec![
             "sh".to_string(),
             "-c".to_string(),
-            super::enter::with_carry_path(),
+            super::enter::with_carry_path(carried.platform.as_ref()),
             "sh".to_string(),
         ];
         v.extend(argv);

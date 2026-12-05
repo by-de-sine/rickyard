@@ -70,21 +70,25 @@ fn in_container(
     let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
     // the user's own list: tools, files and variables, after the agent's so its env wins
     let list = super::enter::carry_in(paths, p, &id, home.as_deref());
-    env.extend(list.env);
+    env.extend(list.env.iter().cloned());
     if let Some(home) = home {
         // the agent's config is mounted at its host path; make that home inside too
         env.push(("HOME".to_string(), home));
     }
+    let host = agent::host_platform();
     let path_prefix = match carried {
-        Carried::Ready => format!("{}:", agent::CARRY_MOUNT),
-        Carried::Skipped if !paths.user.carry.is_empty() => format!("{}:", agent::CARRY_MOUNT),
+        // carried only into a container of the host's own platform
+        Carried::Ready => format!("{}:", crate::carry::path_prefix(Some(&host))),
+        Carried::Skipped if !paths.user.carry.is_empty() => {
+            format!("{}:", crate::carry::path_prefix(list.platform.as_ref()))
+        }
         Carried::Skipped => String::new(),
     };
     // A command with a `/` is never looked up on PATH, so when the carried copy
     // is in place name it outright; the host path may not exist in here.
     let program = match (carried, agent.command.rsplit_once('/')) {
         (Carried::Ready, Some((_, name))) if !name.is_empty() => {
-            format!("{}/{name}", agent::CARRY_MOUNT)
+            format!("{}/{}-{}/{name}", agent::CARRY_MOUNT, host.0, host.1)
         }
         _ => agent.command.clone(),
     };

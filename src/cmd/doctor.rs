@@ -48,7 +48,12 @@ enum Fix {
         project: String,
         slug: String,
     },
-    Containers(Vec<String>),
+    /// The containers, and the directory they were started from: gone when
+    /// this was found, and looked at again before anything is removed.
+    Containers {
+        ids: Vec<String>,
+        dir: String,
+    },
     Images,
     Volumes(Vec<String>),
     Branch {
@@ -223,9 +228,7 @@ fn stray(paths: &Paths, rows: &[Row], out: &mut Vec<Finding>) {
         }
         let size: u64 = files
             .iter()
-            .filter_map(|f| {
-                std::fs::symlink_metadata(worktree.join(String::from_utf8_lossy(f).as_ref())).ok()
-            })
+            .filter_map(|f| std::fs::symlink_metadata(worktree.join(file_name(f))).ok())
             .map(|m| m.len())
             .sum();
         let detail = format!(
@@ -334,8 +337,15 @@ fn orphan_stacks(paths: &Paths, runtime: &Runtime, out: &mut Vec<Finding>) {
     let Some(text) = capture(runtime, &args) else {
         return;
     };
+    // a stack is this tool's when one of its compose files is an override
+    // this tool generated: a path under <state>/tasks, component by
+    // component, not any path that happens to contain that text
     let ours = paths.state.join("tasks");
-    let ours = ours.to_string_lossy();
+    let generated = |files: &str| {
+        files
+            .split(',')
+            .any(|f| Path::new(f.trim()).starts_with(&ours))
+    };
     let mut by_project: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
     for line in text.lines() {
         let mut parts = line.splitn(4, '|');
@@ -344,7 +354,7 @@ fn orphan_stacks(paths: &Paths, runtime: &Runtime, out: &mut Vec<Finding>) {
         else {
             continue;
         };
-        if dir.is_empty() || !files.contains(ours.as_ref()) || Path::new(dir).exists() {
+        if dir.is_empty() || !generated(files) || Path::new(dir).exists() {
             continue;
         }
         let entry = by_project
@@ -357,13 +367,14 @@ fn orphan_stacks(paths: &Paths, runtime: &Runtime, out: &mut Vec<Finding>) {
             section: "stacks: containers whose worktree is gone",
             subject: project,
             detail: format!(
-                "{} container{}, started from {dir}",
+                "{} container{}, started from {}",
                 ids.len(),
-                if ids.len() == 1 { "" } else { "s" }
+                if ids.len() == 1 { "" } else { "s" },
+                dir
             ),
             fix: Some((
                 "remove the containers (volumes are listed on their own)".to_string(),
-                Fix::Containers(ids),
+                Fix::Containers { ids, dir },
             )),
         });
     }
@@ -391,11 +402,12 @@ fn volumes(runtime: &Runtime, out: &mut Vec<Finding>) {
     ) else {
         return;
     };
-    // an anonymous volume's name is 64 hex digits; a named one is somebody's
+    // a named volume is somebody's, whatever its name looks like; only one
+    // the runtime itself says is anonymous is listed
     let anonymous: Vec<String> = text
         .lines()
         .map(str::trim)
-        .filter(|n| n.len() == 64 && n.chars().all(|c| c.is_ascii_hexdigit()))
+        .filter(|n| !n.is_empty() && is_anonymous(runtime, n))
         .map(str::to_string)
         .collect();
     if !anonymous.is_empty() {
@@ -494,6 +506,30 @@ fn checks(paths: &Paths, out: &mut Vec<Finding>) {
     }
 }
 
+/// Whether the runtime records this volume as anonymous: podman's
+/// `Anonymous` field, or the label Docker puts on one. No evidence is "no".
+fn is_anonymous(runtime: &Runtime, name: &str) -> bool {
+    let Some(text) = capture(
+        runtime,
+        &["volume", "inspect", "--format", "{{json .}}", name],
+    ) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
+        return false;
+    };
+    v.get("Anonymous").and_then(|a| a.as_bool()) == Some(true)
+        || v.get("Labels")
+            .and_then(|l| l.as_object())
+            .is_some_and(|l| l.contains_key("com.docker.volume.anonymous"))
+}
+
+/// A path as git printed it: the bytes of the name, not a reading of them.
+fn file_name(bytes: &[u8]) -> &Path {
+    use std::os::unix::ffi::OsStrExt;
+    Path::new(std::ffi::OsStr::from_bytes(bytes))
+}
+
 fn run_ok(mut cmd: Command, what: &str) -> Result<()> {
     let out = cmd.output().with_context(|| format!("running {what}"))?;
     if !out.status.success() {
@@ -510,7 +546,12 @@ fn apply(paths: &Paths, fix: Fix) -> Result<String> {
             router::publish(paths)?;
             Ok("record removed".to_string())
         }
-        Fix::Containers(ids) => {
+        Fix::Containers { ids, dir } => {
+            // found with its worktree gone; a worktree put back since then
+            // has its stack back too, and `rm -f` would stop it
+            if Path::new(&dir).exists() {
+                return Ok(format!("{dir} is back; its containers were left alone"));
+            }
             let runtime = crate::runtime::detect(&paths.user.runtime)?;
             let mut cmd = runtime.cmd();
             cmd.args(["rm", "-f"]).args(&ids);
@@ -542,14 +583,36 @@ fn apply(paths: &Paths, fix: Fix) -> Result<String> {
     }
 }
 
+/// What a file was when it was listed: enough to tell it has not been
+/// written since.
+fn fingerprint(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let m = std::fs::symlink_metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
 /// Archive a worktree's untracked files, check the archive holds them, and
 /// only then remove them. The list is taken once and both steps use it, so
-/// a file that appears in between is neither archived nor removed.
+/// a file that appears in between is neither archived nor removed; and each
+/// file is removed only if it is still what it was before the archive was
+/// made, so one written since stays where it is.
 fn salvage(paths: &Paths, worktree: &Path, key: &str) -> Result<String> {
     let list = untracked(worktree).context("listing untracked files")?;
     let files: Vec<&[u8]> = list.split(|b| *b == 0).filter(|f| !f.is_empty()).collect();
     if files.is_empty() {
         return Ok("nothing left to archive".to_string());
+    }
+    // the list approved at the scan may not be this one
+    let before: Vec<_> = files
+        .iter()
+        .map(|f| fingerprint(&worktree.join(file_name(f))))
+        .collect();
+    let size: u64 = before.iter().flatten().map(|(len, _)| len).sum();
+    if size > SALVAGE_LIMIT {
+        bail!(
+            "the untracked files are {} now, over the {} this archives; nothing was removed",
+            human(size),
+            human(SALVAGE_LIMIT)
+        );
     }
     let dir = salvage_dir(paths);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -562,7 +625,29 @@ fn salvage(paths: &Paths, worktree: &Path, key: &str) -> Result<String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let archive = dir.join(format!("{key}.{stamp}.tar.gz"));
+    // a name of its own, claimed before tar writes to it: an earlier
+    // archive of the same task may be the only copy of what it holds
+    let mut archive = None;
+    for n in 0..1000 {
+        let name = match n {
+            0 => format!("{key}.{stamp}.tar.gz"),
+            n => format!("{key}.{stamp}-{n}.tar.gz"),
+        };
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => {
+                archive = Some(path);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),
+        }
+    }
+    let archive = archive.context("no free name for the archive")?;
     let mut child = Command::new("tar")
         .arg("-czf")
         .arg(&archive)
@@ -598,8 +683,15 @@ fn salvage(paths: &Paths, worktree: &Path, key: &str) -> Result<String> {
             files.len()
         );
     }
-    for file in &files {
-        let path = worktree.join(String::from_utf8_lossy(file).as_ref());
+    let mut changed = Vec::new();
+    for (file, was) in files.iter().zip(&before) {
+        let path = worktree.join(file_name(file));
+        // written after it was listed: the archive holds an older file, and
+        // removing this one would lose what was written
+        if was.is_none() || fingerprint(&path) != *was {
+            changed.push(path.display().to_string());
+            continue;
+        }
         std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
         // directories that held nothing else go too; a non-empty one stays
         let mut parent = path.parent();
@@ -609,6 +701,16 @@ fn salvage(paths: &Paths, worktree: &Path, key: &str) -> Result<String> {
             }
             parent = dir.parent();
         }
+    }
+    if !changed.is_empty() {
+        bail!(
+            "{} of {} files changed while they were being archived and were left in place \
+             ({}); the rest are in {} and removed",
+            changed.len(),
+            files.len(),
+            changed.join(", "),
+            archive.display()
+        );
     }
     Ok(format!(
         "{} file{} archived to {} and removed; `{BIN} reap` takes the task now",

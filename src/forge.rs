@@ -3,6 +3,7 @@
 //! (or the user's `[forge] gh` command) is on `PATH`, else the REST API with `GITHUB_TOKEN` through `curl`; `none`
 //! when there is no forge to ask, which `ls` reports as `no-github`.
 
+use crate::config::expand_tilde;
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
 use std::io::Write;
@@ -69,7 +70,16 @@ impl Gh {
         if words.first().is_none_or(|w| w.is_empty()) {
             return Err(anyhow!("[forge] gh names no program"));
         }
-        let program = words.remove(0);
+        let mut program = expand_tilde(&words.remove(0))
+            .to_string_lossy()
+            .into_owned();
+        // `./gh-wrapper` is relative to where the user stands; the calls
+        // below run from inside a checkout, so it is made whole here
+        if program.contains('/') && !Path::new(&program).is_absolute() {
+            if let Ok(cwd) = std::env::current_dir() {
+                program = cwd.join(&program).to_string_lossy().into_owned();
+            }
+        }
         Ok(Gh {
             program,
             args: words,

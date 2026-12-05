@@ -322,13 +322,22 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
     }
     // found now, while there is still a worktree to name it by
     let sessions = crate::history::sessions(paths, &task);
+    let shared = sessions
+        .as_ref()
+        .and_then(|s| crate::history::shared_with(paths, &task, s));
     git::run(
         &project.bare(),
         &["worktree", "remove", &task.dir.to_string_lossy()],
     )?;
     ui::note(format!("worktree {} removed", task.dir.display()));
-    if let Some(sessions) = sessions {
-        crate::history::keep(paths, &row.project, &row.task, &sessions);
+    match (sessions, shared) {
+        (Some(sessions), Some(other)) => ui::note(format!(
+            "agent sessions left where they are, {}: {other} keeps its sessions in the \
+             same folder",
+            sessions.display()
+        )),
+        (Some(sessions), None) => crate::history::keep(paths, &row.project, &row.task, &sessions),
+        (None, _) => {}
     }
     if let Some(branch) = &row.branch {
         match row.state {
