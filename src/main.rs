@@ -16,6 +16,7 @@ mod router;
 mod routes;
 mod runtime;
 mod secrets;
+mod shelf;
 mod stack;
 mod term;
 mod trust;

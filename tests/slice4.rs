@@ -216,14 +216,19 @@ fn reap_offers_only_reclaim_rows_and_keeps_what_it_should() {
         .failure()
         .stderr(contains("say --yes"));
     f.cmd()
-        .args(["reap", "--yes", "alpha", "t-review"])
+        .args(["reap", "--destroy"])
+        .assert()
+        .failure()
+        .stderr(contains("say --yes"));
+    f.cmd()
+        .args(["reap", "--destroy", "--yes", "alpha", "t-review"])
         .assert()
         .failure()
         .stderr(contains("only reclaim-flagged tasks are reaped"));
 
     f.cmd()
         .current_dir(p.join("t-merged"))
-        .args(["reap", "--yes", "alpha", "t-merged"])
+        .args(["reap", "--destroy", "--yes", "alpha", "t-merged"])
         .assert()
         .success()
         .stderr(
@@ -238,7 +243,7 @@ fn reap_offers_only_reclaim_rows_and_keeps_what_it_should() {
     ));
 
     f.cmd()
-        .args(["reap", "--yes", "alpha", "t-closed"])
+        .args(["reap", "--destroy", "--yes", "alpha", "t-closed"])
         .assert()
         .success()
         .stderr(contains("branch t-closed kept (closed, not merged)"));
@@ -256,7 +261,7 @@ fn reap_offers_only_reclaim_rows_and_keeps_what_it_should() {
     f.cmd().args(["up", "alpha", "t-empty"]).assert().success();
     assert!(f.runtime.join("alpha-t-empty.app.state").exists());
     f.cmd()
-        .args(["reap", "--yes", "alpha", "t-empty"])
+        .args(["reap", "--destroy", "--yes", "alpha", "t-empty"])
         .assert()
         .success()
         .stderr(contains("compose down -v").and(contains("branch t-empty deleted (empty)")));
@@ -267,22 +272,26 @@ fn reap_offers_only_reclaim_rows_and_keeps_what_it_should() {
 
     // the veto seam keeps a row
     f.write_config("forge = \"github\"\n[reap]\nveto = \"echo still handing this over; test $DEV_SLUG/$DEV_LIFECYCLE != t-detached/merged\"\n");
-    f.cmd().args(["reap", "--yes"]).assert().success().stderr(
-        contains("alpha/t-detached kept: still handing this over").and(contains("reclaimed 0")),
-    );
+    f.cmd()
+        .args(["reap", "--destroy", "--yes"])
+        .assert()
+        .success()
+        .stderr(
+            contains("alpha/t-detached kept: still handing this over").and(contains("reclaimed 0")),
+        );
     assert!(p.join("t-detached").exists());
     f.write_config("forge = \"github\"\n");
     f.cmd()
-        .args(["reap", "--yes"])
+        .args(["reap", "--destroy", "--yes"])
         .assert()
         .success()
         .stderr(contains("reclaimed 1"));
     assert!(!p.join("t-detached").exists());
     f.cmd()
-        .args(["reap", "--yes"])
+        .args(["reap", "--destroy", "--yes"])
         .assert()
         .success()
-        .stderr(contains("nothing to reclaim"));
+        .stderr(contains("nothing to delete"));
 }
 
 #[test]
@@ -311,7 +320,7 @@ fn reap_takes_down_a_stack_that_publishes_no_preview() {
         "no preview port"
     );
     f.cmd()
-        .args(["reap", "--yes", "gamma", "t1"])
+        .args(["reap", "--destroy", "--yes", "gamma", "t1"])
         .assert()
         .success()
         .stderr(contains("compose down -v").and(contains("reclaimed 1")));
@@ -328,7 +337,7 @@ fn reap_takes_down_a_stack_that_publishes_no_preview() {
     f.git(&t2, &["commit", "-q", "-m", "no stack"]);
     f.git(&t2, &["push", "-q", "origin", "HEAD:main"]);
     f.cmd()
-        .args(["reap", "--yes", "gamma", "t2"])
+        .args(["reap", "--destroy", "--yes", "gamma", "t2"])
         .assert()
         .failure()
         .stderr(
@@ -409,9 +418,150 @@ fn a_merged_task_whose_branch_origin_deleted_is_still_reclaimable() {
     f.stub_gh(&prs);
     f.write_config("forge = \"github\"\n");
     f.cmd()
-        .args(["reap", "--yes"])
+        .args(["reap", "--destroy", "--yes"])
         .assert()
         .success()
         .stderr(contains("branch squashed deleted (merged)"));
     assert!(!t.exists());
+}
+
+#[test]
+fn reap_shelves_and_the_shelf_is_undone_by_working_on_the_task() {
+    let f = Fixture::new();
+    let p = lifecycle_project(&f);
+    // up, so there is a stack to stop and volumes to keep
+    f.cmd()
+        .args(["trust", "alpha", "t-empty"])
+        .assert()
+        .success();
+    f.cmd().args(["up", "alpha", "t-empty"]).assert().success();
+    assert!(f.runtime.join("alpha-t-empty.app.state").exists());
+
+    f.cmd()
+        .args(["reap", "--yes", "alpha", "t-empty"])
+        .assert()
+        .success()
+        .stderr(contains("shelving alpha/t-empty").and(contains("shelved 1")));
+    // stopped, not destroyed: nothing is deleted
+    assert!(!f.runtime.join("alpha-t-empty.app.state").exists());
+    assert!(!f.runtime.join("alpha-t-empty.volumes-removed").exists());
+    assert!(f.state.join("stacks/alpha--t-empty").exists());
+    assert!(p.join("t-empty/.git").exists());
+    assert!(f.git_ok(
+        &p.join(".bare"),
+        &["show-ref", "--verify", "-q", "refs/heads/t-empty"]
+    ));
+    assert!(f.state.join("shelved/alpha--t-empty").exists());
+
+    // off the table, still in the document, and back with --all
+    f.cmd()
+        .args(["ls", "--no-fetch"])
+        .assert()
+        .success()
+        .stdout(contains("t-empty").not())
+        .stderr(contains("1 shelved"));
+    f.cmd()
+        .args(["ls", "--no-fetch", "--all"])
+        .assert()
+        .success()
+        .stdout(contains("t-empty").and(contains("shelved 0d")));
+    f.cmd()
+        .args(["ls", "--no-fetch", "--json"])
+        .assert()
+        .success()
+        .stdout(contains("\"shelved\""));
+
+    // a shelved task is not offered again, nor named into a second shelving
+    f.cmd()
+        .args(["reap", "--list"])
+        .assert()
+        .success()
+        .stdout(contains("t-empty").not());
+    f.cmd()
+        .args(["reap", "--yes", "alpha", "t-empty"])
+        .assert()
+        .failure()
+        .stderr(contains("already shelved"));
+    // --expired waits out the term
+    f.cmd()
+        .args(["reap", "--expired", "--yes"])
+        .assert()
+        .success()
+        .stderr(contains("nothing to delete"));
+    f.cmd()
+        .args(["reap", "--expired", "--yes", "alpha", "t-empty"])
+        .assert()
+        .failure()
+        .stderr(contains("0 days on the shelf"));
+
+    // unreap, or simply working on it
+    f.cmd()
+        .args(["unreap", "alpha", "t-empty"])
+        .assert()
+        .success()
+        .stderr(contains("off the shelf"));
+    f.cmd()
+        .args(["unreap", "alpha", "t-empty"])
+        .assert()
+        .failure()
+        .stderr(contains("is not shelved"));
+    f.cmd()
+        .args(["reap", "--yes", "alpha", "t-empty"])
+        .assert()
+        .success();
+    f.cmd()
+        .args(["task", "alpha", "t-empty"])
+        .assert()
+        .success()
+        .stderr(contains("was shelved; it is back on the list"));
+    assert!(!f.state.join("shelved/alpha--t-empty").exists());
+}
+
+#[test]
+fn reap_expired_deletes_only_what_waited_and_is_still_finished() {
+    let f = Fixture::new();
+    let p = lifecycle_project(&f);
+    f.cmd()
+        .args(["reap", "--yes"])
+        .assert()
+        .success()
+        .stderr(contains("shelved 4"));
+    assert!(p.join("t-merged/.git").exists(), "shelving deletes nothing");
+    // not old enough: --shelf-days says what the term is
+    f.cmd()
+        .args(["reap", "--expired", "--yes"])
+        .assert()
+        .success()
+        .stderr(contains("nothing to delete"));
+    // age the marker of one; another is dirtied after being shelved
+    let old = "shelved: 1000000000\nreason: merged\n";
+    f.write(&f.state.join("shelved/alpha--t-merged"), old);
+    f.write(
+        &f.state.join("shelved/alpha--t-closed"),
+        "shelved: 1000000000\nreason: abandoned\n",
+    );
+    f.write(&p.join("t-closed/scratch.txt"), "edited since\n");
+    f.cmd()
+        .args(["reap", "--expired", "--yes"])
+        .assert()
+        .success()
+        .stderr(contains("reclaimed 1").and(contains("branch t-merged deleted (merged)")));
+    assert!(!p.join("t-merged").exists());
+    assert!(!f.state.join("shelved/alpha--t-merged").exists());
+    assert!(
+        p.join("t-closed/.git").exists(),
+        "dirty since: never offered"
+    );
+    // --destroy is the same step with no waiting (its route record says it
+    // was brought up, so taking it down needs the approval like any verb)
+    f.cmd()
+        .args(["trust", "alpha", "t-empty"])
+        .assert()
+        .success();
+    f.cmd()
+        .args(["reap", "--destroy", "--yes", "alpha", "t-empty"])
+        .assert()
+        .success()
+        .stderr(contains("reclaimed 1"));
+    assert!(!f.state.join("shelved/alpha--t-empty").exists());
 }

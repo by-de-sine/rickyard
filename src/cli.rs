@@ -49,8 +49,10 @@ pub enum Verb {
     Agent(RawArgs),
     /// Copy a file (or stdin) to the terminal clipboard over OSC 52
     Copy(CopyArgs),
-    /// Reclaim finished tasks: merged, abandoned or empty, never dirty or unpushed
+    /// Put finished tasks away: merged, abandoned or empty, never dirty or unpushed
     Reap(ReapArgs),
+    /// Take a shelved task back
+    Unreap(NamesArgs),
     /// Record a project's .dev/ directory as trusted to execute
     Trust(TrustArgs),
     /// Print completion candidates, or a shell completion script
@@ -126,6 +128,9 @@ pub struct LsArgs {
     /// Skip fetching each project's base branch first (counts may be stale)
     #[arg(long)]
     pub no_fetch: bool,
+    /// Include shelved tasks, which are otherwise left out of the table
+    #[arg(long, short = 'a')]
+    pub all: bool,
 }
 
 #[derive(Args)]
@@ -139,6 +144,15 @@ pub struct ReapArgs {
     /// Reap without asking per row
     #[arg(long, short = 'y')]
     pub yes: bool,
+    /// Delete, rather than shelve, what has sat on the shelf for --shelf-days and is still finished
+    #[arg(long, conflicts_with = "destroy")]
+    pub expired: bool,
+    /// Delete finished tasks now, shelved or not: stack and volumes, worktree, merged branch
+    #[arg(long)]
+    pub destroy: bool,
+    /// Days on the shelf before --expired applies (default 60, or [reap] shelf_days)
+    #[arg(long, value_name = "DAYS")]
+    pub shelf_days: Option<u64>,
 }
 
 /// Verbs whose line is read raw: names stop at the first option, and
@@ -211,6 +225,7 @@ pub fn run() -> Result<()> {
         Verb::Agent(_) => cmd::agent::run(&paths, &ctx, &rest()),
         Verb::Copy(args) => cmd::copy::run(args),
         Verb::Reap(args) => cmd::reap::run(&paths, args),
+        Verb::Unreap(args) => cmd::unreap::run(&paths, &ctx, args),
         Verb::Trust(args) => cmd::trust::run(&paths, &ctx, args),
         Verb::Complete(args) => cmd::complete::run(&paths, args),
         Verb::Worker(args) => cmd::worker::run(&paths, &ctx, args),

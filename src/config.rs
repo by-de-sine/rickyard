@@ -116,6 +116,8 @@ pub struct LsConfig {
 pub struct ReapConfig {
     /// A command run before a row is reaped; non-zero keeps the row.
     pub veto: Option<String>,
+    /// Days on the shelf before `reap --expired` may delete (default 60).
+    pub shelf_days: Option<u64>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]

@@ -10,6 +10,7 @@ use crate::stack::{self, hooks};
 
 pub fn run(paths: &Paths, ctx: &Ctx, args: NamesArgs) -> Result<()> {
     let task = resolve::resolve(ctx, &args.names, "restart", ProjectAlone::OneTaskPrompt)?;
+    crate::shelf::unshelve(paths, &task);
     let prepared = stack::prepare(paths, &task)?;
     let env = hooks::task_env(&prepared, &Default::default());
     if let Some(rc) = hooks::exec_replacing(&prepared, "restart", &[], &env)? {

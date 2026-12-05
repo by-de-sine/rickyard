@@ -32,6 +32,8 @@ pub fn run(paths: &Paths, args: LsArgs) -> Result<()> {
             annotate: true,
         },
     )?;
+    // The document keeps every task, with `shelved` on the ones put away, so
+    // a page can choose; the table hides them unless asked.
     if args.json {
         let doc = Document {
             format: 1,
@@ -48,7 +50,24 @@ pub fn run(paths: &Paths, args: LsArgs) -> Result<()> {
         ));
         return Ok(());
     }
-    print_table(&rows);
+    let away = rows.iter().filter(|r| r.shelved.is_some()).count();
+    let shown: Vec<Row> = rows
+        .iter()
+        .filter(|r| args.all || r.shelved.is_none())
+        .cloned()
+        .collect();
+    if shown.is_empty() {
+        ui::step(format!(
+            "every task is shelved; `{BIN} ls --all` shows them"
+        ));
+        return Ok(());
+    }
+    print_table(&shown);
+    if away > 0 && !args.all {
+        ui::step(format!(
+            "{away} shelved (`{BIN} ls --all` shows them, `{BIN} unreap` takes one back)"
+        ));
+    }
     Ok(())
 }
 
@@ -69,7 +88,13 @@ fn print_table(rows: &[Row]) {
                     .as_ref()
                     .map(|p| if p.up { "up" } else { "down" }.to_string())
                     .unwrap_or_else(|| "-".to_string()),
-                r.flags.join(","),
+                {
+                    let mut flags = r.flags.clone();
+                    if let Some(s) = &r.shelved {
+                        flags.push(format!("shelved {}d", s.days));
+                    }
+                    flags.join(",")
+                },
             ];
             if annotated {
                 c.push(r.annotation.clone().unwrap_or_default());

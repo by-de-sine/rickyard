@@ -11,6 +11,7 @@ pub mod sh;
 pub mod task;
 pub mod test;
 pub mod trust;
+pub mod unreap;
 pub mod up;
 pub mod url;
 pub mod worker;
