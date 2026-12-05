@@ -212,7 +212,8 @@ fn publish(paths: &Paths, project: &Project, name: &str, args: &InitArgs) -> Vec
             url.clone()
         }
     } else {
-        let choice = std::env::var("DEV_FORGE").unwrap_or_else(|_| paths.user.forge.clone());
+        let choice =
+            std::env::var("DEV_FORGE").unwrap_or_else(|_| paths.user.forge.provider().to_string());
         if choice == "none" {
             ui::note("forge = none: no repository created; the layout is complete");
             return vec![format!(
@@ -221,7 +222,10 @@ fn publish(paths: &Paths, project: &Project, name: &str, args: &InitArgs) -> Vec
                 main_dir.display()
             )];
         }
-        match forge::create_github_repo(args.owner.as_deref(), name, args.public, &main_dir) {
+        let created = forge::Gh::from_config(&paths.user).and_then(|gh| {
+            forge::create_github_repo(&gh, args.owner.as_deref(), name, args.public, &main_dir)
+        });
+        match created {
             Ok(url) => {
                 ui::step(format!(
                     "created {url} ({})",

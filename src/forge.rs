@@ -1,6 +1,6 @@
 //! The forge: one question, "which pull requests does this repository
 //! have, by head branch and head commit". GitHub through `gh` when it is
-//! on `PATH`, else the REST API with `GITHUB_TOKEN` through `curl`; `none`
+//! (or the user's `[forge] gh` command) is on `PATH`, else the REST API with `GITHUB_TOKEN` through `curl`; `none`
 //! when there is no forge to ask, which `ls` reports as `no-github`.
 
 use anyhow::{anyhow, Context, Result};
@@ -47,7 +47,54 @@ impl Forge for NoForge {
     }
 }
 
-pub struct GitHub;
+pub struct GitHub {
+    pub gh: Gh,
+}
+
+/// How `gh` is called: `gh`, or the user's `[forge] gh` command, a prefix
+/// that picks a token for the repository's owner, say. Every `gh` call the
+/// tool makes goes through this, and gets `OFFSHOOT_GH_OWNER` in its
+/// environment when the owner the call is for is known.
+#[derive(Debug, Clone)]
+pub struct Gh {
+    program: String,
+    args: Vec<String>,
+}
+
+impl Gh {
+    pub fn from_config(user: &crate::config::UserConfig) -> Result<Gh> {
+        let line = user.forge.gh().unwrap_or("gh");
+        let mut words =
+            shell_words::split(line).with_context(|| format!("[forge] gh = {line:?}"))?;
+        if words.first().is_none_or(|w| w.is_empty()) {
+            return Err(anyhow!("[forge] gh names no program"));
+        }
+        let program = words.remove(0);
+        Ok(Gh {
+            program,
+            args: words,
+        })
+    }
+
+    /// Is the program there to run?
+    pub fn available(&self) -> bool {
+        if self.program.contains('/') {
+            Path::new(&self.program).is_file()
+        } else {
+            crate::runtime::on_path(&self.program)
+        }
+    }
+
+    pub fn cmd(&self, owner: Option<&str>) -> Command {
+        let mut c = Command::new(&self.program);
+        c.args(&self.args);
+        match owner {
+            Some(o) => c.env("OFFSHOOT_GH_OWNER", o),
+            None => c.env_remove("OFFSHOOT_GH_OWNER"),
+        };
+        c
+    }
+}
 
 /// Far past any repository this is meant for; a bound, not a page size.
 const PR_LIMIT: &str = "10000";
@@ -98,10 +145,11 @@ impl Forge for GitHub {
     }
 
     fn prs(&self, worktree: &Path) -> Result<Vec<Pr>> {
-        if crate::runtime::on_path("gh") {
-            let mut cmd = Command::new("gh");
+        if self.gh.available() {
+            let named = github_repo(worktree);
+            let mut cmd = self.gh.cmd(named.as_ref().map(|(o, _)| o.as_str()));
             // named, so that `GH_REPO` cannot answer for another repository
-            if let Some((owner, repo)) = github_repo(worktree) {
+            if let Some((owner, repo)) = &named {
                 cmd.env("GH_REPO", format!("{owner}/{repo}"));
             } else {
                 cmd.env_remove("GH_REPO");
@@ -234,17 +282,17 @@ pub fn github_repo(worktree: &Path) -> Option<(String, String)> {
 }
 
 /// `forge = "auto" | "github" | "none"`; `DEV_FORGE` overrides.
-pub fn select(choice: &str, worktree: &Path) -> Result<Box<dyn Forge>> {
-    let choice = std::env::var("DEV_FORGE").unwrap_or_else(|_| choice.to_string());
+pub fn select(user: &crate::config::UserConfig, worktree: &Path) -> Result<Box<dyn Forge>> {
+    let choice = std::env::var("DEV_FORGE").unwrap_or_else(|_| user.forge.provider().to_string());
+    let gh = Gh::from_config(user)?;
     match choice.as_str() {
         "none" => Ok(Box::new(NoForge)),
-        "github" => Ok(Box::new(GitHub)),
+        "github" => Ok(Box::new(GitHub { gh })),
         "" | "auto" => {
             let is_github = github_repo(worktree).is_some();
-            let can_ask =
-                crate::runtime::on_path("gh") || std::env::var_os("GITHUB_TOKEN").is_some();
+            let can_ask = gh.available() || std::env::var_os("GITHUB_TOKEN").is_some();
             if is_github && can_ask {
-                Ok(Box::new(GitHub))
+                Ok(Box::new(GitHub { gh }))
             } else {
                 Ok(Box::new(NoForge))
             }
@@ -287,12 +335,13 @@ pub fn find<'a>(
 /// the clone URL. Only `gh` creates one: the REST route needs to know whether
 /// the owner is a user or an organisation, and `gh` already does.
 pub fn create_github_repo(
+    gh: &Gh,
     owner: Option<&str>,
     name: &str,
     public: bool,
     cwd: &Path,
 ) -> Result<String> {
-    if !crate::runtime::on_path("gh") {
+    if !gh.available() {
         return Err(anyhow!(
             "gh is not installed, so no repository was created (--remote <url> names one that exists)"
         ));
@@ -300,7 +349,8 @@ pub fn create_github_repo(
     let owner = match owner {
         Some(o) => o.to_string(),
         None => {
-            let out = Command::new("gh")
+            let out = gh
+                .cmd(None)
                 .args(["api", "user", "-q", ".login"])
                 .output()
                 .context("running gh api user")?;
@@ -313,7 +363,8 @@ pub fn create_github_repo(
             login
         }
     };
-    let out = Command::new("gh")
+    let out = gh
+        .cmd(Some(&owner))
         .args([
             "repo",
             "create",
@@ -357,7 +408,8 @@ pub fn create_github_repo(
         .unwrap_or_else(|| "github.com".to_string());
     // the transport the user chose for `gh`, because that is the one they
     // have credentials for
-    let ssh = Command::new("gh")
+    let ssh = gh
+        .cmd(Some(&owner))
         .args(["config", "get", "git_protocol"])
         .output()
         .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "ssh")

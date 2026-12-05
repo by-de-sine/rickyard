@@ -67,6 +67,22 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
             volumes.push(format!("{}:{}{ro}", m.host.display(), m.container));
         }
     }
+    // the task's own folder of agent sessions, where the agent looks for
+    // this working directory's: one per task instead of one for all of them
+    if let Ok(agent) = crate::agent::resolve(&paths.user.agent) {
+        if let (Some(host), Some(inside)) = (
+            crate::agent::sessions_dir(&agent, &p.task.dir),
+            crate::agent::sessions_dir(&agent, std::path::Path::new(&p.manifest.stack.workdir)),
+        ) {
+            if host != inside {
+                std::fs::create_dir_all(&host)
+                    .with_context(|| format!("creating {}", host.display()))?;
+                volumes.push(format!("{}:{}", host.display(), inside.display()));
+            }
+        }
+    }
+    // the user's carry list: what is mounted rather than copied
+    volumes.extend(crate::carry::mounts(paths)?);
     let carry = crate::agent::carry_dir(paths);
     std::fs::create_dir_all(&carry)?;
     volumes.push(format!(

@@ -255,6 +255,17 @@ impl Runtime {
         c
     }
 
+    /// `exec -i -u 0 <id>`: as root, stdin open, for writing a carried file
+    /// where the session's user cannot (a home the runtime made for a mount).
+    pub fn exec_root(&self, id: &str) -> Command {
+        let mut c = Command::new(self.kind.bin());
+        if let Some(host) = &self.host {
+            c.env("DOCKER_HOST", host);
+        }
+        c.args(["exec", "-i", "-u", "0", id]);
+        c
+    }
+
     /// Make sure a named volume exists. docker's `volume create` is
     /// idempotent; podman's fails on an existing name, so ask first.
     pub fn volume_create(&self, name: &str) -> Result<()> {

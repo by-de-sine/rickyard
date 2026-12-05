@@ -50,6 +50,25 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: UpArgs) -> Result<()> {
     }
 }
 
+/// Bring a task's stack up and wait for it: what a verb that needs the
+/// stack running does for one that `sleep` stopped.
+pub fn launch_and_wait(paths: &Paths, task: &Task) -> Result<()> {
+    let seeds = secrets::resolve(paths, &task.project.name)?;
+    secrets::confirm_first(paths, &task.project.name, &seeds)?;
+    router::publish(paths)?;
+    if launch::in_progress(&task.dir).is_none() {
+        launch::spawn_worker(task, &["up"])?;
+    }
+    match launch::watch(task)? {
+        launch::Outcome::Done(0) => Ok(()),
+        launch::Outcome::Done(rc) => bail!(
+            "up failed (rc={rc}); the full log is {}",
+            launch::log_path(&task.dir).display()
+        ),
+        launch::Outcome::Quit => bail!("{} is still coming up", task.label()),
+    }
+}
+
 /// The block every helper ended with. Put the url in the PR body. That is
 /// the whole point of it.
 pub fn summary(paths: &Paths, task: &Task, prepared: &stack::Prepared) -> Result<()> {

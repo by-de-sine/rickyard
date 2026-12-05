@@ -36,13 +36,68 @@ pub struct UserConfig {
     pub projects: BTreeMap<String, ProjectConfig>,
     #[serde(default)]
     pub agent: crate::agent::AgentConfig,
-    /// `auto` (default), `github` or `none`.
+    /// `forge = "auto" | "github" | "none"`, or a `[forge]` table that also
+    /// says how `gh` is called.
     #[serde(default)]
-    pub forge: String,
+    pub forge: ForgeConfig,
     #[serde(default)]
     pub ls: LsConfig,
     #[serde(default)]
     pub reap: ReapConfig,
+    #[serde(default)]
+    pub doctor: DoctorConfig,
+    #[serde(default)]
+    pub sleep: SleepConfig,
+    #[serde(default)]
+    pub share: ShareConfig,
+    /// `[carry.<name>]`: what of yours goes into every task's container.
+    #[serde(default)]
+    pub carry: BTreeMap<String, crate::carry::Entry>,
+}
+
+/// The forge, as a bare word or as a table:
+///
+/// ```toml
+/// forge = "github"
+/// # or
+/// [forge]
+/// provider = "github"
+/// gh = "with-my-token gh"
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ForgeConfig {
+    Name(String),
+    Table {
+        /// `auto` (default), `github` or `none`.
+        #[serde(default)]
+        provider: String,
+        /// The command every `gh` call goes through (default `gh`): a prefix
+        /// that picks a token, say. Split as a shell would.
+        gh: Option<String>,
+    },
+}
+
+impl Default for ForgeConfig {
+    fn default() -> Self {
+        ForgeConfig::Name(String::new())
+    }
+}
+
+impl ForgeConfig {
+    pub fn provider(&self) -> &str {
+        match self {
+            ForgeConfig::Name(n) => n,
+            ForgeConfig::Table { provider, .. } => provider,
+        }
+    }
+
+    pub fn gh(&self) -> Option<&str> {
+        match self {
+            ForgeConfig::Name(_) => None,
+            ForgeConfig::Table { gh, .. } => gh.as_deref(),
+        }
+    }
 }
 
 /// `[router]`: offshoot's own Caddy.
@@ -118,6 +173,36 @@ pub struct ReapConfig {
     pub veto: Option<String>,
     /// Days on the shelf before `reap --expired` may delete (default 60).
     pub shelf_days: Option<u64>,
+    /// Days before a task with no commits counts as finished (default 0: at once).
+    pub empty_after: Option<u64>,
+    /// Days a destroyed task's agent sessions are kept in the state
+    /// directory (default 30; 0 keeps none).
+    pub history_days: Option<u64>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct DoctorConfig {
+    /// Commands run after the sweep: a non-zero exit is a finding, and the
+    /// first line it prints is the message.
+    #[serde(default)]
+    pub checks: Vec<String>,
+    /// Days untouched before work with no pull request counts as stale (default 14).
+    pub quiet_days: Option<u64>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct SleepConfig {
+    /// Hours unused before `sleep` stops a stack (default 8).
+    pub idle_hours: Option<f64>,
+    /// A command asked per stack; exit 0 means someone is using it, and it
+    /// is never stopped, however idle it looks.
+    pub busy: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct ShareConfig {
+    /// Where `share` writes its bundles (default `~/share`).
+    pub dir: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]

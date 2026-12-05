@@ -70,6 +70,8 @@ pub fn prepare(paths: &Paths, task: &Task) -> Result<Prepared> {
         Driver::Compose => Some(runtime::detect(&paths.user.runtime)?),
         Driver::Script => None,
     };
+    // a typo in the carry list is named before a stack comes up around it
+    crate::carry::validate(paths)?;
     let name = format!("{}-{}", task.project.name, task.slug);
     refuse_shared_name(paths, task, &name)?;
     let host = router::host(&paths.zone_owned(), &task.project.name, &task.slug, "");
@@ -294,6 +296,7 @@ impl Prepared {
     /// Worker side: the whole `up`.
     pub fn up(&self, paths: &Paths) -> Result<()> {
         self.check_hosts(paths)?;
+        crate::cmd::sleep::clear(paths, &self.task.project.name, &self.task.slug);
         // The task's state directory is the mark of a stack that was brought
         // up and not destroyed, whether or not it publishes a preview; `reap`
         // reads it to know there is something to take down.
@@ -338,6 +341,8 @@ impl Prepared {
             ui::step(format!("stopping the launch in progress (pid {pid})"));
             crate::launch::stop(pid)?;
         }
+        // taken down by hand is not asleep: nothing should wake it unasked
+        crate::cmd::sleep::clear(paths, &self.task.project.name, &self.task.slug);
         let (allocated, env) = self.stage_quiet(paths);
         match self.manifest.stack.driver {
             Driver::Compose => compose::down(self, paths, destroy, &env)?,

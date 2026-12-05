@@ -55,6 +55,16 @@ pub enum Verb {
     Unreap(NamesArgs),
     /// Record a project's .dev/ directory as trusted to execute
     Trust(TrustArgs),
+    /// Stop stacks nobody has used for a while; nothing is deleted, and `up` brings one back
+    Sleep(SleepArgs),
+    /// Sweep for what `reap` does not take: stray files, orphans, leftovers
+    Doctor(DoctorArgs),
+    /// Print `<project> <slug>` for the task the names (or this directory) mean
+    Which(NamesArgs),
+    /// Regenerate the router's config from the route records and reload it
+    Sync,
+    /// Bundle an HTML page and what it loads into one self-contained file
+    Share(ShareArgs),
     /// Print completion candidates, or a shell completion script
     Complete(CompleteArgs),
     /// The detached launch worker (started by `up`)
@@ -169,6 +179,50 @@ pub struct ReapArgs {
     /// Days on the shelf before --expired applies (default 60, or [reap] shelf_days)
     #[arg(long, value_name = "DAYS")]
     pub shelf_days: Option<u64>,
+    /// Days before a task with no commits counts as finished (default 0, or [reap] empty_after)
+    #[arg(long, value_name = "DAYS")]
+    pub empty_after: Option<u64>,
+}
+
+#[derive(Args)]
+pub struct SleepArgs {
+    /// Stop them; without it, only say what would be stopped
+    #[arg(long)]
+    pub apply: bool,
+    /// Machine-readable output (`format: 1`)
+    #[arg(long)]
+    pub json: bool,
+    /// Pick only the one stack that has been idle longest, even under the
+    /// threshold (for a caller that needs memory back now)
+    #[arg(long)]
+    pub idlest: bool,
+    /// Hours unused before a stack is stopped (default 8, or [sleep] idle_hours)
+    #[arg(long, value_name = "HOURS")]
+    pub idle_hours: Option<f64>,
+}
+
+#[derive(Args)]
+pub struct DoctorArgs {
+    /// Act on what was found, asking once per finding
+    #[arg(long)]
+    pub fix: bool,
+    /// With --fix: do not ask
+    #[arg(long, short = 'y', requires = "fix")]
+    pub yes: bool,
+    /// Skip fetching each project's base branch first (counts may be stale)
+    #[arg(long)]
+    pub no_fetch: bool,
+}
+
+#[derive(Args)]
+pub struct ShareArgs {
+    /// The HTML file to bundle
+    pub file: PathBuf,
+    /// The bundle's file name (default: the input's)
+    pub name: Option<String>,
+    /// Where to write it (default ~/share, or [share] dir)
+    #[arg(long, value_name = "DIR")]
+    pub dir: Option<PathBuf>,
 }
 
 /// Verbs whose line is read raw: names stop at the first option, and
@@ -245,6 +299,11 @@ pub fn run() -> Result<()> {
         Verb::Reap(args) => cmd::reap::run(&paths, args),
         Verb::Unreap(args) => cmd::unreap::run(&paths, &ctx, args),
         Verb::Trust(args) => cmd::trust::run(&paths, &ctx, args),
+        Verb::Sleep(args) => cmd::sleep::run(&paths, args),
+        Verb::Doctor(args) => cmd::doctor::run(&paths, args),
+        Verb::Which(args) => cmd::which::run(&ctx, args),
+        Verb::Sync => cmd::sync::run(&paths),
+        Verb::Share(args) => cmd::share::run(&paths, args),
         Verb::Complete(args) => cmd::complete::run(&paths, &ctx, args),
         Verb::Worker(args) => cmd::worker::run(&paths, &ctx, args),
     }

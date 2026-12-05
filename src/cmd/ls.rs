@@ -30,6 +30,7 @@ pub fn run(paths: &Paths, args: LsArgs) -> Result<()> {
         &lifecycle::Options {
             fetch: !args.no_fetch,
             annotate: true,
+            empty_after: None,
         },
     )?;
     // The document keeps every task, with `shelved` on the ones put away, so

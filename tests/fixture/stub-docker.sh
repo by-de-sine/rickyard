@@ -6,16 +6,19 @@
 #   STUB_UP_MODE=ok|die|hang|slow   STUB_UP_DELAY=<secs>   STUB_SERVICES="app db"
 #   STUB_CREATED_ONCE=1 (first up leaves app wedged in `created`)
 #   STUB_PLATFORM="linux amd64"
+# For `doctor`: dangling images and volumes are the lines of the files
+# dangling-images and dangling-volumes, and a container's compose labels are
+# what `compose up` was called with.
 d="${STUB_RUNTIME_DIR:?}"; mkdir -p "$d"
 echo "docker $*" >> "$d/calls.log"
 cmd=$1; shift
 case "$cmd" in
   compose)
-    project=""
+    project=""; files=""
     while [ $# -gt 0 ]; do
       case "$1" in
         -p) project=$2; shift 2;;
-        -f) [ -f "$2" ] || { echo "compose file $2 missing" >&2; exit 1; }; shift 2;;
+        -f) [ -f "$2" ] || { echo "compose file $2 missing" >&2; exit 1; }; files="$files${files:+,}$2"; shift 2;;
         *) break;;
       esac
     done
@@ -30,6 +33,7 @@ case "$cmd" in
         for svc in ${STUB_SERVICES:-app}; do
           echo running > "$d/$project.$svc.state"
           pwd > "$d/$project.$svc.dir"
+          echo "$files" > "$d/$project.$svc.files"
         done
         if [ -n "$STUB_CREATED_ONCE" ] && [ ! -f "$d/$project.wedged" ]; then
           echo created > "$d/$project.app.state"; touch "$d/$project.wedged"
@@ -37,35 +41,54 @@ case "$cmd" in
         echo "stub compose up $project"
         ;;
       down)
-        rm -f "$d/$project".*.state "$d/$project".*.dir
+        rm -f "$d/$project".*.state "$d/$project".*.dir "$d/$project".*.files
         for a in "$@"; do [ "$a" = "-v" ] && touch "$d/$project.volumes-removed"; done
         echo "stub compose down $project"
         ;;
       *) echo "stub compose: unknown $sub" >&2; exit 1;;
     esac;;
   ps)
-    project=""; service=""
+    project=""; service=""; every=0
     for a in "$@"; do
       case "$a" in
+        label=com.docker.compose.project) every=1;;
         label=com.docker.compose.project=*) project=${a#label=com.docker.compose.project=};;
         label=com.docker.compose.service=*) service=${a#label=com.docker.compose.service=};;
       esac
     done
     if [ -n "$project" ] && [ -f "$d/$project.$service.state" ]; then echo "$project.$service"; fi
-    ;;
+    if [ "$every" = 1 ]; then
+      for s in "$d"/*.state; do [ -f "$s" ] && basename "$s" .state; done
+    fi
+    true;;
+  rm)
+    for id in "$@"; do
+      [ "$id" = "-f" ] && continue
+      rm -f "$d/$id.state" "$d/$id.dir" "$d/$id.files"
+    done;;
   inspect)
     fmt=$2; id=$3
     case "$fmt" in
+      *Config.Labels*)
+        shift 2
+        for id in "$@"; do
+          echo "$id|${id%.*}|$(cat "$d/$id.dir" 2>/dev/null)|$(cat "$d/$id.files" 2>/dev/null)"
+        done;;
       *State.Status*) [ -f "$d/$id.state" ] && cat "$d/$id.state" || { echo "no such container" >&2; exit 1; };;
       *Image*) echo "img-$id";;
     esac;;
   image)
-    echo "${STUB_PLATFORM:-linux amd64}";;
+    case "$1" in
+      ls) cat "$d/dangling-images" 2>/dev/null;;
+      prune) rm -f "$d/dangling-images";;
+      *) echo "${STUB_PLATFORM:-linux amd64}";;
+    esac;;
   exec)
     detach=0; workdir=""
     while [ $# -gt 0 ]; do
       case "$1" in
         -it|-i|-t) shift;;
+        -u) shift 2;;
         -d) detach=1; shift;;
         -w) workdir=$2; shift 2;;
         -e) export "$2"; shift 2;;
@@ -84,6 +107,8 @@ case "$cmd" in
     ;;
   volume)
     case "$1" in
+      ls) cat "$d/dangling-volumes" 2>/dev/null;;
+      rm) rm -f "$d/dangling-volumes";;
       inspect) [ -e "$d/volume.$2" ] && echo "$2" || { echo "no such volume" >&2; exit 1; } ;;
       *) [ -e "$d/volume.$2" ] && { echo "volume already exists" >&2; exit 125; }
          touch "$d/volume.$2"; echo "$2" ;;

@@ -17,7 +17,7 @@ use crate::manifest::{self, Driver};
 use crate::resolve::{self, Ctx, ProjectAlone};
 use crate::runtime::ExecIo;
 use crate::stack::{self, hooks};
-use crate::ui::{self, BIN};
+use crate::ui;
 use crate::{launch, trust};
 
 pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
@@ -34,7 +34,7 @@ pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
         }
         let prepared = stack::prepare(paths, &task)?;
         if prepared.manifest.stack.driver == Driver::Compose {
-            return enter_container(&prepared, &rest);
+            return enter_container(paths, &prepared, &rest);
         }
         ui::note(format!(
             "{} runs a script stack (a host process), so this is a host shell",
@@ -61,37 +61,11 @@ pub fn wait_for_launch(task: &Task) -> Result<()> {
     }
 }
 
-fn enter_container(p: &stack::Prepared, rest: &[String]) -> Result<()> {
+fn enter_container(paths: &Paths, p: &stack::Prepared, rest: &[String]) -> Result<()> {
     let runtime = p.runtime.as_ref().expect("compose driver has a runtime");
     let task = &p.task;
-    let Some(id) = runtime.container_id(&p.name, &p.manifest.stack.app) else {
-        bail!(
-            "{} has no {} container; `{BIN} up {} {}` brings the stack up",
-            task.label(),
-            p.manifest.stack.app,
-            task.project.name,
-            task.slug
-        );
-    };
-    match runtime.state(&id).as_deref() {
-        Some("running") => {}
-        Some("created") => bail!(
-            "{}'s {} container is created but not running (a rootless podman wedge); \
-             `{BIN} down {p} {s}` then `{BIN} up {p} {s}` clears it",
-            task.label(),
-            p.manifest.stack.app,
-            p = task.project.name,
-            s = task.slug
-        ),
-        other => bail!(
-            "{}'s {} container is {}; `{BIN} up {} {}` brings the stack up",
-            task.label(),
-            p.manifest.stack.app,
-            other.unwrap_or("gone"),
-            task.project.name,
-            task.slug
-        ),
-    }
+    let id = super::enter::running_app(paths, p)?;
+    let carried = super::enter::carry_in(paths, p, &id, None);
     let argv: Vec<String> = if rest.is_empty() {
         ui::step(format!(
             "shell in {}'s {} container ({})",
@@ -107,7 +81,21 @@ fn enter_container(p: &stack::Prepared, rest: &[String]) -> Result<()> {
     } else {
         rest.to_vec()
     };
-    let env = hooks::task_env(p, &Default::default());
+    let mut env = hooks::task_env(p, &Default::default());
+    env.extend(carried.env);
+    // what the user carries in is first on PATH, as it is for the agent
+    let argv = if paths.user.carry.is_empty() {
+        argv
+    } else {
+        let mut v = vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            super::enter::with_carry_path(),
+            "sh".to_string(),
+        ];
+        v.extend(argv);
+        v
+    };
     let err = runtime
         .exec(
             &id,

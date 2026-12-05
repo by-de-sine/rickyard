@@ -65,9 +65,14 @@ requests.
 | `sh [-- cmd…]` | a shell, or a command, in the task's app container when it has one, on the host otherwise |
 | `agent [-- args]` | the configured coding agent, in the container or on the host, the rest of the line passed through |
 | `copy [file]` | a file (or stdin) to the terminal clipboard over OSC 52 |
-| `reap [--list] [--yes] [--expired\|--destroy] [<project>] [<task>]` | put finished tasks away: stop the stack and shelve; nothing is deleted unless `--expired` or `--destroy` says so |
+| `reap [--list] [--yes] [--expired\|--destroy] [--empty-after days] [<project>] [<task>]` | put finished tasks away: stop the stack and shelve; nothing is deleted unless `--expired` or `--destroy` says so |
 | `unreap [<project>] [<task>]` | take a shelved task back |
 | `trust [<project>] [<task>] [--check]` | approve a worktree's `.dev/` and compose files to execute |
+| `sleep [--apply] [--json] [--idlest] [--idle-hours h]` | stop the stacks nobody has used for a while; nothing is deleted, and `up`, `sh` or `agent` brings one back |
+| `doctor [--fix [--yes]] [--no-fetch]` | sweep for what `reap` does not take: stale work, stray files, orphaned routes and stacks, dangling images and volumes, merged branches; then your own checks |
+| `which [<project>] [<task>]` | print `<project> <slug>` for the task the names (or the directory you stand in) mean, for scripts |
+| `sync` | regenerate the router's config from the route records and reload it (after a boot, or a record edited by hand) |
+| `share <file.html> [name] [--dir d]` | bundle a page and what it loads into one self-contained HTML file |
 | `complete <what> [project]` / `complete line <n> <word>...` / `complete --shell <sh>` | completion candidates from one source, and the table of which verb takes what; a script that holds no rules and asks it |
 
 Every verb that takes names takes them the same way.
@@ -243,7 +248,9 @@ Without a terminal the whole log is relayed as it grows.
 down-and-up cure (a rootless podman wedge, but the message costs nothing on
 Docker); anything else names `up`. Exec gets `-it` only when there is a
 terminal and `-i` alone otherwise, so `offshoot sh 404 -- make test > out.txt`
-and `offshoot sh 404 -- psql < dump.sql` both work.
+and `offshoot sh 404 -- psql < dump.sql` both work. One exception to "names
+`up`": a stack that `sleep` stopped is woken first, since nobody asked for it
+to be down.
 
 ### Previews
 
@@ -323,6 +330,7 @@ preset = "claude"           # or "codex": fills in command, mounts, env, carry, 
 # env     = { DISABLE_AUTOUPDATER = "1" }
 # carry   = true
 # install = "curl -fsSL https://claude.ai/install.sh | bash"
+# sessions = "~/.claude/projects/{cwd}"   # where it files one directory's sessions (the claude preset)
 ```
 
 `command` is a program and its arguments, a list or a string split as a shell
@@ -344,6 +352,62 @@ image's own copy runs and the preset's in-container `install` command is
 what to point at. The tool carries itself the same way, so `offshoot copy`
 works from inside.
 
+**A session folder per task.** `sessions` says where the agent files one
+working directory's sessions, with `{cwd}` standing for that directory with
+everything but letters and digits as `-` (the `claude` preset:
+`~/.claude/projects/{cwd}`). Every task's container works in the same
+directory, so without help every task would share one folder; the generated
+override mounts the task's own host folder (named for its worktree) over
+it. `agent --resume` then offers that task's conversations and nobody
+else's, and the folder is the same one whether the agent ran inside or on
+the host. offshoot never opens a file in it.
+
+### The carry list
+
+What of yours goes into every task's container, beyond the agent: a review
+CLI and its login, a browser CLI, a token. offshoot ships no entries; each
+is a table in your config.
+
+```toml
+[carry.review]
+source = "~/.local/bin/review"   # a host path, or "env:NAME"
+dest   = "cr"                    # a bare name: on PATH inside (default: the file's name)
+env    = { REVIEW_NO_UPDATE = "1" }   # set in the session when the entry is carried
+
+[carry.review-login]
+source = "~/.review/auth.json"
+dest   = "~/.review/auth.json"   # a path: written there on entry; ~ is the session's home
+run    = "review-pick-org"       # per task, on the host; what it prints is what is carried
+
+[carry.fonts]
+source = "~/.fonts"
+mode   = "read-only"             # bind-mounted read-only (default mode: "copy")
+
+[carry.token]
+source = "env:MY_TOKEN"          # a host variable, as the variable `dest` (default: same name)
+```
+
+An entry is exactly one of three things. `mode = "read-only"` bind-mounts
+the host path read-only at `dest` (default: the same path) in the generated
+override, so it arrives with the next `up`. `mode = "copy"` with a bare
+name is a tool: a file, or a whole directory, copied into the carry
+directory every container already has first on `PATH`, one copy for every
+task, refreshed on entry when the host's has changed and swapped in by
+rename; a native binary for another platform is skipped, as the agent's is.
+`mode = "copy"` with a path is a file written into the container on every
+`sh` and `agent`, with the mode it has on the host and owned by the
+session's user, so two tasks can each hold their own answer.
+
+`run` is a command run on the host for each task, with `DEV_PROJECT`,
+`DEV_SLUG`, `DEV_WORKTREE` and `DEV_CARRY_SOURCE` set and the worktree as
+its directory. What it prints is carried instead of the source (a login
+file with one field changed for this repository, say), and a non-zero exit
+means "not for this task", which also removes what an earlier entry left.
+A carried file travels on stdin, never on a command line. Carrying never
+fails a session: an entry that cannot be carried is named in one line and
+the shell or the agent still starts. Nothing in the list is a secret store:
+a path or a variable name in your config, never a value.
+
 ## Lifecycle and reclaim
 
 `ls` says, per task, the first lifecycle word that fits: `merged`,
@@ -354,8 +418,12 @@ is weak evidence: a fork's PR never matches by it, and a merged or closed one
 does only when HEAD is its head, or a commit of the task's own that the PR
 went on from. A reused slug therefore starts clean. Commits are counted
 against `origin/<base>` after a fetch of that branch. Attention flags:
-`reclaim`, `unpushed`, `dirty`, `preview-down`, `quiet` (no commit in two
+`reclaim`, `unpushed`, `dirty`, `preview-down`, `asleep` (stopped by
+`sleep`; shown instead of `preview-down`), `quiet` (no commit in two
 weeks), `detached`, `no-github`. `reclaim` never with `dirty` or `unpushed`.
+An `empty` task is finished at once unless `[reap] empty_after` (or `reap
+--empty-after`) gives it some days first, counted from when its worktree was
+added.
 
 `reap` offers only `reclaim`-flagged rows and **shelves** them. "Finished"
 is a guess that is sometimes wrong (a PR merged while more work was coming,
@@ -385,9 +453,90 @@ project is offered for reclaim. `reap` exits non-zero if a row it tried
 could not be done. Shelving never needs the stack's trust approval to
 succeed: a stack that will not stop is named and the task is shelved anyway.
 
+**What is kept of a deleted task's agent sessions.** When `--expired` or
+`--destroy` deletes a task, its session folder (see `[agent] sessions`) is
+moved to `<state>/history/<project>--<slug>.<time>/` and deleted from there
+after `[reap] history_days` (30). `history_days = 0` keeps none: the folder
+goes with the task. It is moved, never opened; if it cannot be moved it is
+left where it was and named. Shelving does not touch it. An archiver that
+copies the agent's own directory elsewhere keeps working: it sees the folder
+disappear, as it would for any deleted session, and `<state>/history/` is
+one more directory it can copy.
+
+### Sleep
+
+`sleep` stops stacks nobody has used for `[sleep] idle_hours` (8). It is
+`down`, never `down --destroy`: volumes, worktree, port claim and route
+record stay, and the stack comes back as it was on `up`, or on `sh` or
+`agent`, which wake a stack that was put to sleep (not one you took down).
+Without `--apply` it only reports; `--json` is `format: 1`.
+
+"Used" is the newest of: the agent's last session file for the task
+(modification times only), the last commit, the newest uncommitted file,
+and when the stack was last brought up. A stack that cannot be dated is
+never stopped, and neither is one still coming up. `[sleep] busy` names a
+command asked per stack (`DEV_PROJECT`, `DEV_SLUG`, `DEV_WORKTREE`): exit 0
+means someone is in it, whatever the timestamps say, which is where a
+terminal multiplexer or an editor can answer. `main` worktrees count: an
+idle integration stack holds as much as an idle task's.
+
+`--idlest` picks only the one stack that has been idle longest, even under
+the threshold, though never one used in the last half hour. It is for a
+caller that needs memory back now and decides for itself when that is;
+offshoot runs no timer and watches no memory. `offshoot sleep --apply` from
+cron or a systemd timer is the whole of scheduling it.
+
+### Doctor
+
+`reap` puts away finished tasks that are clean. `doctor` looks for the rest:
+
+| finding | what | `--fix` |
+|---|---|---|
+| stale | work with no pull request, no commit for `[doctor] quiet_days` (14) | never: only its owner knows |
+| stray files | a merged or closed task `reap` skips because of untracked files (edits to tracked files are work, and are left) | archives them to `<state>/salvage/`, checks the archive, removes them; over 50 MB is left for you |
+| routes | a route record whose worktree is gone | removes it and republishes |
+| stacks | containers started with one of offshoot's generated overrides whose worktree is gone (a compose project that only has a similar name is never touched) | removes the containers |
+| images, volumes | dangling images; anonymous volumes nothing uses (a named volume is somebody's) | prunes, removes |
+| branches | a local branch with no worktree whose commits a merged pull request has | deletes the branch |
+| checks | yours: each `[doctor] checks` command, run after the sweep | never |
+
+Without `--fix` nothing changes. With it each fixable finding is asked
+about; `--yes` answers for all. `[reap] veto` is asked before a task's
+stray files are touched. The exit status is 1 while findings remain.
+
+`[doctor] checks` is where a machine's own health attaches: a command that
+exits non-zero is a finding, and the first line it prints is the message.
+offshoot knows nothing about what they look at.
+
 The forge is `auto` (GitHub through `gh` when it is on `PATH`, else the REST
 API with `GITHUB_TOKEN` through `curl`, else none), or `forge = "github"` /
 `"none"` in config, `DEV_FORGE` in the environment.
+
+`gh` can be called through a command of yours: a wrapper that picks a token
+for the repository's owner, say. `[forge] gh = "with-my-token gh"` is split
+as a shell would and put in front of every `gh` call offshoot makes (the
+pull request list, and everything `init <name>` does to create a
+repository). The call runs in a checkout of the repository when there is
+one, and gets `OFFSHOOT_GH_OWNER` when the owner it is for is known. With a
+`[forge]` table the provider moves inside it:
+
+```toml
+[forge]
+provider = "github"              # what `forge = "github"` said
+gh = "with-my-token gh"
+```
+
+### Share
+
+`share page.html` writes one self-contained file to `[share] dir`
+(`~/share`): local stylesheets and scripts inlined, local images as data
+URIs, Google Fonts downloaded, cut down to the characters the page uses and
+embedded. It opens from a chat upload or an attachment with no network.
+Only files beside the page (or below it) are read. Cutting fonts down needs
+fonttools' `pyftsubset`, on `PATH` or fetched by `uvx`; without either the
+whole latin face is embedded and the file is only larger. Whatever the
+bundle would still load is listed and the exit status is 1. Where the file
+goes from there (a web server, `scp`) is yours.
 
 ## Trust
 
@@ -447,6 +596,25 @@ admin   = "localhost:2020"        # offshoot's Caddy, never one you share
 [reap]
 # veto = "my-ledger holds $DEV_PROJECT $DEV_SLUG"       # non-zero keeps the row; also gets $DEV_LIFECYCLE
 # shelf_days = 60                                      # days on the shelf before `reap --expired` may delete
+# empty_after = 0                                      # days before a task with no commits is finished
+# history_days = 30                                    # days a deleted task's agent sessions are kept; 0 keeps none
+
+[sleep]
+# idle_hours = 8                                       # hours unused before `sleep` stops a stack
+# busy = "my-mux has-pane $DEV_WORKTREE"               # exit 0: someone is in it, leave it up
+
+[doctor]
+# checks = ["my-box-health"]                           # non-zero is a finding; first stdout line is the message
+# quiet_days = 14                                      # days untouched before work with no PR is stale
+
+[share]
+# dir = "~/share"                                      # where `share` writes its bundles
+
+# [forge]                                              # instead of `forge = "…"` above, when gh needs a wrapper
+# provider = "auto"
+# gh = "with-my-token gh"
+
+# [carry.<name>]                                       # what of yours goes into every container: see "The carry list"
 ```
 
 Environment overrides, inherited from the original tool name and all, which
@@ -471,7 +639,7 @@ the tests rely on:
   "unpushed": false, "state": "review",
   "pr": { "number": 41, "state": "open", "url": "…", "title": "…" },
   "flags": [], "preview": { "url": "https://iag-fix-login.localhost", "up": true },
-  "quiet_days": 1, "annotation": null, "agent": null } ] }
+  "quiet_days": 1, "age_days": 3, "annotation": null, "agent": null } ] }
 ```
 
 `format` only goes up and fields are only added, so a page written against it
@@ -487,14 +655,27 @@ liability in a team tool, so they are out, and each leaves a seam:
   tracker. The seams: `[reap] veto` is consulted before a row is reaped, and
   `[ls] annotate` appends a column. Anyone can rebuild a ledger on those.
 - **A status page and notifications.** `ls --json` is the stable document to
-  write one against.
+  write one against, and `which` gives a script the same task inference the
+  verbs use, so a ledger's own commands need not reimplement it.
 - **Terminal multiplexer integration** (tab renaming, pane matching). A plugin
-  at most; the `agent` field in `ls` stays null until one fills it.
-- **Deploying from a checkout, a bundler for sharing HTML, serving a box's
-  other sites, basic auth, file serving, firewall posture.** Infrastructure of
-  a box, not of the tool. offshoot's Caddy serves previews only.
+  at most; the `agent` field in `ls` stays null until one fills it, and
+  `[sleep] busy` is where one says a stack is in use.
+- **Deploying from a checkout, serving a box's other sites or the bundles
+  `share` writes, basic auth, file serving, firewall posture.**
+  Infrastructure of a box, not of the tool. offshoot's Caddy serves previews
+  only.
+- **A timer, a memory watcher, a wake-on-visit page.** `sleep` is a verb;
+  when to run it, and what a visitor to a sleeping preview sees, are the
+  machine's.
+- **Health checks of the machine** (power, monitoring, its other services).
+  `[doctor] checks` runs yours and reports them; it ships none.
+- **A list of tools and logins to put in every container.** `[carry]` is the
+  mechanism; the entries are yours.
+- **Reading agent conversations.** Session folders are mounted, dated by
+  modification time, and moved on delete. Nothing opens one.
 - **A per-owner token store and credential routing.** Replaced by the explicit
-  `[projects.<name>.secrets]` map in user config.
+  `[projects.<name>.secrets]` map in user config, and `[forge] gh` for a
+  wrapper that already does the routing.
 - **Per-project middles** (secret key generation, host lists, database
   version pins, service-specific refusals). Exactly what `.dev/hooks/` is
   for, in that project's own repository.
@@ -509,8 +690,11 @@ Three small abstractions with two implementations compiled in, no plugin
 loading: the **runtime** (podman or docker, chosen by probing sockets), the
 **stack driver** (compose; script as the escape hatch), and the **forge**
 (GitHub; none). Hook scripts
-in `.dev/hooks/` are the language-agnostic extension point, and the two
-commands in `[ls]` and `[reap]` are where a ledger plugs in.
+in `.dev/hooks/` are the language-agnostic extension point, and the user
+config's commands are where a machine plugs in: `[ls] annotate` and `[reap]
+veto` for a ledger, `[sleep] busy` for whatever knows a stack is in use,
+`[doctor] checks` for its own health, `[forge] gh` for its credentials,
+`[carry]` for what its containers need.
 
 Podman-only behaviour lives behind the runtime: the healthcheck nurse (rootless
 podman under systemd runs no healthchecks on its own, so `condition:
@@ -527,8 +711,9 @@ cargo test
 The integration suite builds a throwaway root with real `git`: bare
 "remotes" with commits to push, projects laid out by `init`, a stub `bin/`
 first on `PATH` holding a stub runtime whose container state is a file
-(with env knobs to make `up` die, hang or eventually succeed), a stub `gh`
-that answers from a JSON file, a stub `caddy` (always, so a real one is never
+(with env knobs to make `up` die, hang or eventually succeed, and files
+that say which images and volumes dangle), a stub `gh` that answers from a
+JSON file, a stub `caddy` (always, so a real one is never
 touched), and stub agents laid out like
 a native installer. The binary runs with its own root, state and config so
 nothing of yours leaks in. CI runs it on Linux and macOS.
