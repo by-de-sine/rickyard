@@ -315,7 +315,8 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
     if dir.exists() {
         let _ = std::fs::remove_dir_all(dir);
     }
-    shelf::take(paths, &row.project, &row.task);
+    // the task is gone; a marker that will not go is harmless, and `task` clears it
+    let _ = shelf::take(paths, &row.project, &row.task);
     Ok(())
 }
 

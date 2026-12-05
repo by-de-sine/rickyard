@@ -188,7 +188,7 @@ fn publish(paths: &Paths, project: &Project, name: &str, args: &InitArgs) -> Vec
     let main_dir = project.main_dir();
     let retry = |url: &str| {
         format!(
-            "git -C {} push -u origin main   (origin is {url})",
+            "git -C '{}' push -u origin main   (origin is {url})",
             main_dir.display()
         )
     };
@@ -197,18 +197,25 @@ fn publish(paths: &Paths, project: &Project, name: &str, args: &InitArgs) -> Vec
             "no remote (--no-remote): the layout is complete, the branch has nowhere to go yet",
         );
         return vec![format!(
-            "a remote: git -C {} remote add origin <url> && git -C {} push -u origin main",
+            "a remote: git -C '{}' remote add origin <url> && git -C '{}' push -u origin main",
             main_dir.display(),
             main_dir.display()
         )];
     } else if let Some(url) = &args.remote {
-        url.clone()
+        // a path is the caller's, from where they stand; the push runs in main/
+        if std::path::Path::new(url).exists() {
+            std::path::absolute(url)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| url.clone())
+        } else {
+            url.clone()
+        }
     } else {
         let choice = std::env::var("DEV_FORGE").unwrap_or_else(|_| paths.user.forge.clone());
         if choice == "none" {
             ui::note("forge = none: no repository created; the layout is complete");
             return vec![format!(
-                "a remote: git -C {} remote add origin <url> && git -C {} push -u origin main",
+                "a remote: git -C '{}' remote add origin <url> && git -C '{}' push -u origin main",
                 main_dir.display(),
                 main_dir.display()
             )];
@@ -224,8 +231,11 @@ fn publish(paths: &Paths, project: &Project, name: &str, args: &InitArgs) -> Vec
             Err(e) => {
                 ui::note(format!("remote: SKIPPED: {e:#}"));
                 return vec![
-                    "create the repository, then: git remote add origin <url>".to_string(),
-                    format!("git -C {} push -u origin main", main_dir.display()),
+                    format!(
+                        "create the repository, then: git -C '{}' remote add origin <url>",
+                        main_dir.display()
+                    ),
+                    format!("git -C '{}' push -u origin main", main_dir.display()),
                 ];
             }
         }

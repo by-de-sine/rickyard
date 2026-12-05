@@ -11,7 +11,7 @@ use crate::ui::{self, BIN};
 
 pub fn run(paths: &Paths, ctx: &Ctx, args: NamesArgs) -> Result<()> {
     let task = resolve::resolve(ctx, &args.names, "unreap", ProjectAlone::OneTaskPrompt)?;
-    if !shelf::take(paths, &task.project.name, &task.slug) {
+    if !shelf::take(paths, &task.project.name, &task.slug)? {
         bail!(
             "{} is not shelved; `{BIN} ls --all` shows what is",
             task.label()

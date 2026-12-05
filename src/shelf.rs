@@ -18,7 +18,7 @@ pub const SHELF_DAYS: u64 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Marker {
-    /// Seconds since the epoch.
+    /// Seconds since the epoch; always a real one (see `parse`).
     pub shelved_at: u64,
     pub reason: String,
 }
@@ -32,19 +32,23 @@ impl Marker {
         format!("shelved: {}\nreason: {}\n", self.shelved_at, self.reason)
     }
 
-    fn parse(text: &str) -> Marker {
-        let mut m = Marker {
-            shelved_at: 0,
-            reason: String::new(),
-        };
+    /// A marker without a readable timestamp (an empty file, a truncated
+    /// write) is not a marker: reading it as "shelved at the epoch" would
+    /// make it the oldest on the shelf and so the first to be expired.
+    fn parse(text: &str) -> Option<Marker> {
+        let mut shelved_at = None;
+        let mut reason = String::new();
         for line in text.lines() {
             if let Some(v) = line.strip_prefix("shelved:") {
-                m.shelved_at = v.trim().parse().unwrap_or(0);
+                shelved_at = v.trim().parse::<u64>().ok().filter(|t| *t > 0);
             } else if let Some(v) = line.strip_prefix("reason:") {
-                m.reason = v.trim().to_string();
+                reason = v.trim().to_string();
             }
         }
-        m
+        Some(Marker {
+            shelved_at: shelved_at?,
+            reason,
+        })
     }
 }
 
@@ -66,7 +70,7 @@ fn path(paths: &Paths, project: &str, slug: &str) -> PathBuf {
 pub fn read(paths: &Paths, project: &str, slug: &str) -> Option<Marker> {
     std::fs::read_to_string(path(paths, project, slug))
         .ok()
-        .map(|t| Marker::parse(&t))
+        .and_then(|t| Marker::parse(&t))
 }
 
 pub fn put(paths: &Paths, project: &str, slug: &str, reason: &str) -> Result<()> {
@@ -77,24 +81,34 @@ pub fn put(paths: &Paths, project: &str, slug: &str, reason: &str) -> Result<()>
         reason: reason.to_string(),
     };
     let target = path(paths, project, slug);
-    std::fs::write(&target, marker.render())
+    // beside the target and renamed over it, so a reader never sees half a marker
+    let partial = d.join(format!(".{project}--{slug}.{}", std::process::id()));
+    std::fs::write(&partial, marker.render())
+        .and_then(|()| std::fs::rename(&partial, &target))
         .with_context(|| format!("writing {}", target.display()))
 }
 
-/// Take a task off the shelf; true when it was on it.
-pub fn take(paths: &Paths, project: &str, slug: &str) -> bool {
-    std::fs::remove_file(path(paths, project, slug)).is_ok()
+/// Take a task off the shelf; true when it was on it. A marker that cannot
+/// be removed is an error, not "was not shelved": the task would stay hidden.
+pub fn take(paths: &Paths, project: &str, slug: &str) -> Result<bool> {
+    let target = path(paths, project, slug);
+    match std::fs::remove_file(&target) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("removing {}", target.display())),
+    }
 }
 
 /// Working on a task is the clearest "not finished" there is, so every verb
 /// that works on one takes it off the shelf without being asked.
-pub fn unshelve(paths: &Paths, task: &Task) {
-    if take(paths, &task.project.name, &task.slug) {
+pub fn unshelve(paths: &Paths, task: &Task) -> Result<()> {
+    if take(paths, &task.project.name, &task.slug)? {
         ui::note(format!(
             "{} was shelved; it is back on the list",
             task.label()
         ));
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -107,6 +121,14 @@ mod tests {
             shelved_at: 1_700_000_000,
             reason: "merged".to_string(),
         };
-        assert_eq!(Marker::parse(&m.render()), m);
+        assert_eq!(Marker::parse(&m.render()), Some(m));
+    }
+
+    #[test]
+    fn a_marker_without_a_timestamp_is_not_one() {
+        assert_eq!(Marker::parse(""), None);
+        assert_eq!(Marker::parse("reason: merged\n"), None);
+        assert_eq!(Marker::parse("shelved: soon\nreason: merged\n"), None);
+        assert_eq!(Marker::parse("shelved: 0\n"), None);
     }
 }

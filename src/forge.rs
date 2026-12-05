@@ -344,5 +344,16 @@ pub fn create_github_repo(
             }
         ));
     }
-    Ok(format!("https://github.com/{owner}/{name}.git"))
+    // the transport the user chose for `gh`, because that is the one they
+    // have credentials for
+    let ssh = Command::new("gh")
+        .args(["config", "get", "git_protocol"])
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "ssh")
+        .unwrap_or(false);
+    Ok(if ssh {
+        format!("git@github.com:{owner}/{name}.git")
+    } else {
+        format!("https://github.com/{owner}/{name}.git")
+    })
 }

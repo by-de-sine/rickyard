@@ -565,3 +565,22 @@ fn reap_expired_deletes_only_what_waited_and_is_still_finished() {
         .stderr(contains("reclaimed 1"));
     assert!(!f.state.join("shelved/alpha--t-empty").exists());
 }
+
+#[test]
+fn a_marker_with_no_timestamp_is_never_expired() {
+    let f = Fixture::new();
+    let p = lifecycle_project(&f);
+    f.cmd()
+        .args(["reap", "--yes", "alpha", "t-merged"])
+        .assert()
+        .success();
+    for broken in ["", "reason: merged\n", "shelved: 0\nreason: merged\n"] {
+        f.write(&f.state.join("shelved/alpha--t-merged"), broken);
+        f.cmd()
+            .args(["reap", "--expired", "--yes"])
+            .assert()
+            .success()
+            .stderr(contains("nothing to delete"));
+        assert!(p.join("t-merged/.git").exists());
+    }
+}

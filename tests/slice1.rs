@@ -963,6 +963,11 @@ fn complete_line_answers_for_the_word_being_typed() {
     assert!(line(&["3", "reap", "alpha", "--"], None).contains("--destroy\n"));
     assert!(line(&["3", "reap", "alpha", "--"], None).contains("--shelf-days\n"));
     assert_eq!(line(&["4", "sh", "alpha", "--x", ""], None), "");
+    // `--branch` after a raw verb's first option is the subcommand's, not ours
+    assert_eq!(
+        line(&["5", "sh", "alpha", "--", "tool", "--branch", ""], None),
+        ""
+    );
     // `url --all` refuses names; a file where a path is wanted; values of options
     assert_eq!(line(&["3", "url", "--all", ""], None), "");
     assert_eq!(line(&["2", "init", ""], None), ":file\n");
@@ -980,4 +985,41 @@ fn complete_line_answers_for_the_word_being_typed() {
         "a1\nfeature\n"
     );
     f.cmd().args(["complete", "line", "x"]).assert().failure();
+}
+
+#[test]
+fn init_a_new_project_pushes_to_a_relative_remote_and_the_transport_gh_chose() {
+    let f = Fixture::new();
+    let here = f.tmp.path().join("here");
+    f.git(
+        f.tmp.path(),
+        &[
+            "init",
+            "-q",
+            "--bare",
+            here.join("existing.git").to_str().unwrap(),
+        ],
+    );
+    // relative to where the command ran, not to the new project's main/
+    f.cmd()
+        .current_dir(&here)
+        .args(["init", "rel", "--remote", "./existing.git"])
+        .assert()
+        .success()
+        .stderr(contains("pushed main"));
+    assert_eq!(
+        f.git(&f.root.join("rel/.bare"), &["rev-parse", "main"]),
+        f.git(&here.join("existing.git"), &["rev-parse", "main"])
+    );
+    // gh set to ssh: origin is the ssh URL, and a failed push names it
+    f.stub(
+        "gh",
+        "case \"$1 $2\" in \"api user\") echo someone;; \"repo create\") ;; \"config get\") echo ssh;; *) exit 1;; esac\n",
+    );
+    f.cmd()
+        .args(["init", "viassh"])
+        .assert()
+        .success()
+        .stderr(contains("created git@github.com:someone/viassh.git"))
+        .stdout(contains("git -C '").and(contains("push -u origin main")));
 }

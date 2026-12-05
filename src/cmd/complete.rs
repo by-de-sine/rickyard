@@ -100,6 +100,12 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
         return Ok(cli::verbs());
     }
     let t = parse_line(n, words);
+    let raw = matches!(t.verb.as_str(), "sh" | "agent" | "logs" | "test");
+    // everything after the first option of a raw verb is the subcommand's,
+    // `--branch` included: `sh alpha -- tool --branch <Tab>` is `tool`'s
+    if raw && t.options_began {
+        return Ok(Vec::new());
+    }
     if let Some(opt) = &t.awaiting {
         return Ok(match opt.as_str() {
             "--branch" => branches(paths, ctx, &t.names)?,
@@ -108,11 +114,6 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
     }
     if t.cur.starts_with('-') {
         return Ok(cli::flags(&t.verb));
-    }
-    let raw = matches!(t.verb.as_str(), "sh" | "agent" | "logs" | "test");
-    // everything after the first option of a raw verb is the subcommand's
-    if raw && t.options_began {
-        return Ok(Vec::new());
     }
     let first = || -> Result<Vec<String>> {
         // a project, or any task slug: `agent 404` is as complete as `agent iag 404`
@@ -158,9 +159,12 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
 
 /// The branches a task could resume: the project's, local and on origin.
 fn branches(paths: &Paths, ctx: &Ctx, names: &[String]) -> Result<Vec<String>> {
-    let project = match names.first() {
-        Some(p) => layout::project(&paths.root, p),
-        None => resolve::current_project(ctx),
+    // `task <project> <slug>`, or `task <slug>` in the project you stand in; a
+    // lone project name, from outside any project, is the only way to name one
+    let project = match names {
+        [pname, _] => layout::project(&paths.root, pname),
+        [one] => resolve::current_project(ctx).or_else(|| layout::project(&paths.root, one)),
+        _ => resolve::current_project(ctx),
     };
     let Some(project) = project else {
         return Ok(Vec::new());
@@ -212,11 +216,18 @@ fn script(shell: &str) -> String {
 _{BIN}() {{
     local cur="${{COMP_WORDS[COMP_CWORD]}}" out
     out=$({BIN} complete line "$COMP_CWORD" "${{COMP_WORDS[@]:1}}" 2>/dev/null) || return 0
+    COMPREPLY=()
     if [ "$out" = "{FILE}" ]; then
         compopt -o filenames 2>/dev/null
         mapfile -t COMPREPLY < <(compgen -f -- "$cur")   # a file name may hold spaces
     else
-        COMPREPLY=( $(compgen -W "$out" -- "$cur") )
+        # Not `compgen -W "$out"`: that expands what it is given, and a branch
+        # may be named `$(anything)`. Lines are read and prefix-matched as text,
+        # and inserted quoted.
+        local line
+        while IFS= read -r line; do
+            [ -n "$line" ] && [[ "$line" == "$cur"* ]] && COMPREPLY+=( "$(printf '%q' "$line")" )
+        done <<< "$out"
     fi
 }}
 complete -F _{BIN} {BIN}
