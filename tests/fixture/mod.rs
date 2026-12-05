@@ -86,6 +86,8 @@ impl Fixture {
             ("GIT_CONFIG_GLOBAL", self.gitconfig.display().to_string()),
             ("GIT_CONFIG_NOSYSTEM", "1".to_string()),
             ("GIT_TERMINAL_PROMPT", "0".to_string()),
+            // an ssh remote fails at once instead of opening a connection
+            ("GIT_SSH_COMMAND", "false".to_string()),
             ("SHELL", "/bin/sh".to_string()),
             ("LC_ALL", "C".to_string()),
             ("STUB_RUNTIME_DIR", self.runtime.display().to_string()),

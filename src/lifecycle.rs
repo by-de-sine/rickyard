@@ -78,6 +78,30 @@ pub struct Row {
     pub annotation: Option<String>,
     /// A multiplexer plugin would fill this; nothing does in v1.
     pub agent: Option<String>,
+    /// Put away by `reap`; `unreap`, or working on the task, takes it back.
+    pub shelved: Option<Shelved>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Shelved {
+    /// Seconds since the epoch.
+    pub since: u64,
+    pub days: u64,
+    pub reason: String,
+    /// Which write of the marker this is; what `reap` checks it is still holding.
+    #[serde(skip)]
+    pub generation: String,
+}
+
+impl Shelved {
+    pub fn of(paths: &Paths, project: &str, slug: &str) -> Option<Shelved> {
+        crate::shelf::read(paths, project, slug).map(|m| Shelved {
+            since: m.shelved_at,
+            days: m.age_days(),
+            reason: m.reason,
+            generation: m.generation,
+        })
+    }
 }
 
 pub const QUIET_AFTER_DAYS: u64 = 14;
@@ -258,6 +282,7 @@ fn row(
         quiet_days,
         annotation: None,
         agent: None,
+        shelved: Shelved::of(paths, &task.project.name, &task.slug),
     })
 }
 

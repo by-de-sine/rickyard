@@ -26,6 +26,7 @@ pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
     }
     let (names, rest) = cli::split_names(raw);
     let task = resolve::resolve(ctx, &names, "sh", ProjectAlone::OneTaskPrompt)?;
+    crate::shelf::unshelve(paths, &task)?;
     wait_for_launch(&task)?;
     if manifest::path(&task.dir).is_file() {
         if let trust::Status::Untrusted { changes, .. } = trust::status(&paths.state, &task.dir)? {

@@ -117,6 +117,7 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: TaskArgs) -> Result<()> {
     let task = project
         .task(&slug)
         .ok_or_else(|| anyhow!("{} was not created as a worktree", dir.display()))?;
+    crate::shelf::unshelve(paths, &task)?;
     summary(paths, &task, &from)
         .with_context(|| format!("the worktree is ready at {}", task.dir.display()))
 }

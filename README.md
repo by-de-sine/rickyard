@@ -53,8 +53,9 @@ requests.
 | verb | what |
 |---|---|
 | `init <url> [--name n]` | lay a project out: bare clone as `.bare`, the remote's default branch as `main/`, a fetch refspec so `origin/<branch>` exists |
+| `init <name> [--owner o] [--public] [--no-remote] [--remote url]` | start a project that does not exist yet: one commit on `main`, a GitHub repository created through `gh` (private unless `--public`) and the commit pushed to it. A bare word (no `/` or `:`, and no such path) is a new name; anything else is a clone |
 | `task [<project>] <slug> [--branch b]` | start a task (or return to it): a worktree on a branch named after it, or on an existing branch `b` (local or on origin) when the slug cannot be that name |
-| `ls [project] [--json] [--no-fetch]` | every task: lifecycle word, PR, preview, attention flags |
+| `ls [project] [--all] [--json] [--no-fetch]` | every task: lifecycle word, PR, preview, attention flags |
 | `url [--all] [<project>] [<task>]` | one task's preview URL, or every live preview narrowed to the project you stand in (`--all` for every project) |
 | `up [--detach]` | bring the stack up, detached, and watch it come up |
 | `down [--destroy]` | take it down; `--destroy` drops its volumes and route too |
@@ -64,9 +65,10 @@ requests.
 | `sh [-- cmd…]` | a shell, or a command, in the task's app container when it has one, on the host otherwise |
 | `agent [-- args]` | the configured coding agent, in the container or on the host, the rest of the line passed through |
 | `copy [file]` | a file (or stdin) to the terminal clipboard over OSC 52 |
-| `reap [--list] [--yes] [<project>] [<task>]` | reclaim finished tasks |
+| `reap [--list] [--yes] [--expired\|--destroy] [<project>] [<task>]` | put finished tasks away: stop the stack and shelve; nothing is deleted unless `--expired` or `--destroy` says so |
+| `unreap [<project>] [<task>]` | take a shelved task back |
 | `trust [<project>] [<task>] [--check]` | approve a worktree's `.dev/` and compose files to execute |
-| `complete <what> [project]` / `complete --shell <sh>` | completion candidates from one source; a script that uses them |
+| `complete <what> [project]` / `complete line <n> <word>...` / `complete --shell <sh>` | completion candidates from one source, and the table of which verb takes what; a script that holds no rules and asks it |
 
 Every verb that takes names takes them the same way.
 
@@ -355,16 +357,33 @@ against `origin/<base>` after a fetch of that branch. Attention flags:
 `reclaim`, `unpushed`, `dirty`, `preview-down`, `quiet` (no commit in two
 weeks), `detached`, `no-github`. `reclaim` never with `dirty` or `unpushed`.
 
-`reap` offers only `reclaim`-flagged rows, asks per row (or `--yes`), and
-acts on a row only if the worktree still sits at the HEAD it was scanned at
-and is clean: stack down with volumes first (when it was ever brought up),
-or nothing; `git worktree remove` (which refuses dirty on its own); the
-branch deleted only when merged or empty and kept when closed-not-merged;
-the route record removed.
-`--list` only looks; one task or one project by name narrows it. `ls` and
-`reap` fetch every ref and prune; when that fetch fails nothing in the project
-is offered for reclaim. `reap` exits non-zero if a row it tried could not be
-reclaimed.
+`reap` offers only `reclaim`-flagged rows and **shelves** them. "Finished"
+is a guess that is sometimes wrong (a PR merged while more work was coming,
+an empty task started a minute ago), so the default is the one that can be
+undone: the stack stops, because memory is scarce and a stopped stack comes
+back in a minute, and a marker in `<state>/shelved/` takes the task off
+`ls` (`ls --all` shows it, `ls --json` carries `shelved` on it). The
+worktree, the branch and the volumes stay. `unreap`, or simply `task`, `up`,
+`sh`, `agent` or `restart` on it, takes the marker away; nobody has to
+remember an `unreap` before starting work.
+
+Deleting is a second step with its own word:
+
+- `reap --expired`: what has sat on the shelf for `--shelf-days` (60, or
+  `[reap] shelf_days`) and is still finished and clean.
+- `reap --destroy`: any finished task, shelved or not, now.
+
+Both delete the stack and its volumes, the worktree and, when the PR merged
+or the branch is empty, the branch; a closed-not-merged PR keeps its branch.
+A deletion acts on a row only if the worktree still sits at the HEAD it was
+scanned at and is clean, and its shelf marker is as it was, so an `unreap`
+while the question was open is honoured. Stack down with volumes first, or
+nothing; `git worktree remove` refuses dirty on its own; the route record
+goes. `--list` only looks; one task or one project by name narrows it. `ls`
+and `reap` fetch every ref and prune; when that fetch fails nothing in the
+project is offered for reclaim. `reap` exits non-zero if a row it tried
+could not be done. Shelving never needs the stack's trust approval to
+succeed: a stack that will not stop is named and the task is shelved anyway.
 
 The forge is `auto` (GitHub through `gh` when it is on `PATH`, else the REST
 API with `GITHUB_TOKEN` through `curl`, else none), or `forge = "github"` /
@@ -427,6 +446,7 @@ admin   = "localhost:2020"        # offshoot's Caddy, never one you share
 
 [reap]
 # veto = "my-ledger holds $DEV_PROJECT $DEV_SLUG"       # non-zero keeps the row; also gets $DEV_LIFECYCLE
+# shelf_days = 60                                      # days on the shelf before `reap --expired` may delete
 ```
 
 Environment overrides, inherited from the original tool name and all, which

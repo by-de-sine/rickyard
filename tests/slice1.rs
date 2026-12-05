@@ -814,3 +814,230 @@ fn task_branch_names_a_branch_that_is_not_the_slug() {
         .stderr(contains("no branch no/such here or on origin"));
     assert!(!f.root.join("alpha/other").exists());
 }
+
+#[test]
+fn init_a_new_project_creates_the_repository_and_pushes() {
+    let f = Fixture::new();
+    // `https://github.com/` is the fixture's own directory of remotes, and
+    // a stub `gh repo create` makes the bare repository in it
+    let hub = f.tmp.path().join("hub");
+    std::fs::create_dir_all(&hub).unwrap();
+    let mut cfg = f.read(&f.tmp.path().join("gitconfig"));
+    cfg.push_str(&format!(
+        "[url \"file://{}/\"]\n\tinsteadOf = https://github.com/\n",
+        hub.display()
+    ));
+    f.write(&f.tmp.path().join("gitconfig"), &cfg);
+    f.stub(
+        "gh",
+        &format!(
+            "case \"$1 $2\" in\n\
+             \"api user\") echo someone;;\n\
+             \"repo create\") echo \"$3 $4\" >> '{log}'; mkdir -p '{hub}'/$(dirname $3) && git init -q --bare '{hub}'/$3.git;;\n\
+             *) exit 1;; esac\n",
+            hub = hub.display(),
+            log = f.tmp.path().join("gh.log").display()
+        ),
+    );
+
+    f.cmd().args(["init", "fresh"]).assert().success().stderr(
+        contains("created https://github.com/someone/fresh.git (private)")
+            .and(contains("pushed main")),
+    );
+    let p = f.root.join("fresh");
+    assert!(p.join(".bare").is_dir() && p.join("main/README.md").is_file());
+    assert_eq!(
+        f.git(&p.join("main"), &["rev-parse", "--abbrev-ref", "@{u}"]),
+        "origin/main"
+    );
+    assert_eq!(
+        f.git(&p.join(".bare"), &["rev-parse", "main"]),
+        f.git(&hub.join("someone/fresh.git"), &["rev-parse", "main"])
+    );
+    assert!(f
+        .read(&f.tmp.path().join("gh.log"))
+        .contains("someone/fresh --private"));
+    // it is a project like any other
+    f.cmd().args(["task", "fresh", "first"]).assert().success();
+
+    f.cmd()
+        .args(["init", "pub", "--owner", "acme", "--public"])
+        .assert()
+        .success();
+    assert!(f
+        .read(&f.tmp.path().join("gh.log"))
+        .contains("acme/pub --public"));
+
+    // a name that is taken, a name that is not a name, and flags for the wrong thing
+    f.cmd()
+        .args(["init", "fresh"])
+        .assert()
+        .failure()
+        .stderr(contains("already exists"));
+    f.cmd()
+        .args(["init", "Bad_Name"])
+        .assert()
+        .failure()
+        .stderr(contains("invalid name"));
+    let remote = f.make_remote("clonable", "main");
+    f.cmd()
+        .args(["init", remote.to_str().unwrap(), "--public"])
+        .assert()
+        .failure()
+        .stderr(contains("are for a new project"));
+}
+
+#[test]
+fn init_a_new_project_without_a_remote_it_can_make_stays_local() {
+    let f = Fixture::new();
+    f.cmd()
+        .args(["init", "local-only", "--no-remote"])
+        .assert()
+        .success()
+        .stdout(contains("left").and(contains("a remote:")));
+    let p = f.root.join("local-only");
+    assert_eq!(
+        f.git(&p.join("main"), &["log", "--format=%s"]),
+        "Initialize local-only"
+    );
+    assert!(p.join("main/.gitignore").is_file());
+
+    // gh that cannot help (a stub, so a real one on PATH is never asked):
+    // the local project is kept and what is left is said
+    f.stub("gh", "exit 1\n");
+    f.cmd()
+        .args(["init", "no-gh"])
+        .assert()
+        .success()
+        .stderr(contains("SKIPPED"))
+        .stdout(contains("left"));
+    assert!(f.root.join("no-gh/main").is_dir());
+
+    // a remote that exists is pushed to, and gh is not asked
+    let hub = f.tmp.path().join("existing.git");
+    f.git(
+        f.tmp.path(),
+        &["init", "-q", "--bare", hub.to_str().unwrap()],
+    );
+    f.cmd()
+        .args(["init", "wired", "--remote", hub.to_str().unwrap()])
+        .assert()
+        .success()
+        .stderr(contains("pushed main"));
+    assert_eq!(
+        f.git(&f.root.join("wired/.bare"), &["rev-parse", "main"]),
+        f.git(&hub, &["rev-parse", "main"])
+    );
+}
+
+#[test]
+fn complete_line_answers_for_the_word_being_typed() {
+    let f = Fixture::new();
+    f.init_project("alpha");
+    f.init_project("beta");
+    f.task("alpha", "a1");
+    f.task("beta", "b1");
+    let line = |args: &[&str], dir: Option<std::path::PathBuf>| -> String {
+        let mut c = f.cmd();
+        if let Some(d) = dir {
+            c.current_dir(d);
+        }
+        let out = c.arg("complete").arg("line").args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // the verb
+    assert!(line(&["1", ""], None).contains("reap\n"));
+    assert!(line(&["1", ""], None).contains("unreap\n"));
+    // a project or any task slug, then that project's tasks
+    assert_eq!(line(&["2", "sh", ""], None), "a1\nalpha\nb1\nbeta\n");
+    assert_eq!(line(&["3", "sh", "alpha", ""], None), "a1\n");
+    assert_eq!(line(&["4", "reap", "--yes", "beta", ""], None), "b1\n");
+    assert_eq!(line(&["4", "sh", "alpha", "a1", ""], None), "");
+    // `task` offers this project's slugs and the projects, never another's
+    assert_eq!(
+        line(&["2", "task", ""], Some(f.root.join("alpha/a1"))),
+        "alpha\nbeta\na1\n"
+    );
+    // options, from the verb's own definition; raw verbs stop at the first
+    assert!(line(&["3", "reap", "alpha", "--"], None).contains("--destroy\n"));
+    assert!(line(&["3", "reap", "alpha", "--"], None).contains("--shelf-days\n"));
+    assert_eq!(line(&["4", "sh", "alpha", "--x", ""], None), "");
+    // `--branch` after a raw verb's first option is the subcommand's, not ours
+    assert_eq!(
+        line(&["5", "sh", "alpha", "--", "tool", "--branch", ""], None),
+        ""
+    );
+    // `url --all` refuses names; a file where a path is wanted; values of options
+    assert_eq!(line(&["3", "url", "--all", ""], None), "");
+    assert_eq!(line(&["2", "init", ""], None), ":file\n");
+    assert_eq!(line(&["2", "copy", ""], None), ":file\n");
+    assert_eq!(line(&["3", "init", "--owner", ""], None), "");
+    // the branches a task could resume
+    f.git(
+        &f.remotes.join("alpha-work"),
+        &["checkout", "-q", "-b", "feature"],
+    );
+    f.push_commit("alpha", "feature", "f.txt");
+    f.git(&f.root.join("alpha/.bare"), &["fetch", "-q", "origin"]);
+    assert_eq!(
+        line(&["4", "task", "alpha", "--branch", ""], None),
+        "a1\nfeature\n"
+    );
+    f.cmd().args(["complete", "line", "x"]).assert().failure();
+}
+
+#[test]
+fn init_a_new_project_pushes_to_a_relative_remote_and_the_transport_gh_chose() {
+    let f = Fixture::new();
+    let here = f.tmp.path().join("here");
+    f.git(
+        f.tmp.path(),
+        &[
+            "init",
+            "-q",
+            "--bare",
+            here.join("existing.git").to_str().unwrap(),
+        ],
+    );
+    // relative to where the command ran, not to the new project's main/
+    f.cmd()
+        .current_dir(&here)
+        .args(["init", "rel", "--remote", "./existing.git"])
+        .assert()
+        .success()
+        .stderr(contains("pushed main"));
+    assert_eq!(
+        f.git(&f.root.join("rel/.bare"), &["rev-parse", "main"]),
+        f.git(&here.join("existing.git"), &["rev-parse", "main"])
+    );
+    // gh set to ssh: origin is the ssh URL, and a failed push names it
+    f.stub(
+        "gh",
+        "case \"$1 $2\" in \"api user\") echo someone;; \"repo create\") ;; \"config get\") echo ssh;; *) exit 1;; esac\n",
+    );
+    f.cmd()
+        .args(["init", "viassh"])
+        .assert()
+        .success()
+        .stderr(contains("created git@github.com:someone/viassh.git"))
+        .stdout(
+            contains("git -C '")
+                .and(contains("push -u origin main\n"))
+                // the annotation is a comment, so the pasted line runs
+                .and(contains("# origin is git@github.com:someone/viassh.git")),
+        );
+
+    // a repository made on another host is cloned from that host
+    f.stub(
+        "gh",
+        "case \"$1 $2\" in \"api user\") echo someone;; \"repo create\") echo https://git.example.com/someone/onprem;; \"config get\") echo https;; *) exit 1;; esac\n",
+    );
+    f.cmd()
+        .args(["init", "onprem"])
+        .assert()
+        .success()
+        .stderr(contains(
+            "created https://git.example.com/someone/onprem.git",
+        ));
+}

@@ -1,9 +1,19 @@
-//! `reap [--list] [--yes] [<project>] [<task>]`: give back what is done.
-//! Only `reclaim`-flagged rows are ever offered. A row is acted on only if
-//! the worktree still sits at the HEAD it was scanned at and is clean.
-//! Stack down with volumes first, or nothing. `git worktree remove` refuses
-//! dirty on its own. The branch is deleted only when merged or empty and
-//! kept when closed-not-merged. The route record goes.
+//! `reap [--list] [--yes] [--expired|--destroy] [<project>] [<task>]`: put
+//! away what is done. Only `reclaim`-flagged rows are ever offered.
+//!
+//! The default **shelves**: the stack stops (memory is scarce, and a stopped
+//! stack restarts in a minute), and a marker takes the task off `ls`. The
+//! worktree, the branch and the volumes stay, and `unreap`, or working on
+//! the task, undoes it, because "finished" is a guess that is sometimes
+//! wrong. Deleting is a second step with its own word: `--expired` for what
+//! has sat on the shelf `--shelf-days`, `--destroy` for anything finished,
+//! now.
+//!
+//! A row is deleted only if the worktree still sits at the HEAD it was
+//! scanned at and is clean, and its shelf marker is as it was. Stack down
+//! with volumes first, or nothing. `git worktree remove` refuses dirty on
+//! its own. The branch is deleted only when merged or empty and kept when
+//! closed-not-merged. The route record goes.
 
 use anyhow::{bail, Context, Result};
 use std::io::{BufRead, IsTerminal, Write};
@@ -13,7 +23,14 @@ use crate::config::Paths;
 use crate::layout::{self, Project};
 use crate::lifecycle::{self, Row, State};
 use crate::ui::{self, BIN};
-use crate::{git, manifest, routes, stack};
+use crate::{git, manifest, routes, shelf, stack};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Shelve,
+    Expired,
+    Destroy,
+}
 
 pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
     let (projects, only): (Vec<Project>, Option<String>) = match args.names.as_slice() {
@@ -35,15 +52,44 @@ pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
         annotate: false,
     };
     let rows = lifecycle::scan(paths, &projects, &options)?;
+    let mode = if args.destroy {
+        Mode::Destroy
+    } else if args.expired {
+        Mode::Expired
+    } else {
+        Mode::Shelve
+    };
+    let shelf_days = args
+        .shelf_days
+        .or(paths.user.reap.shelf_days)
+        .unwrap_or(shelf::SHELF_DAYS);
     let candidates: Vec<&Row> = rows
         .iter()
         .filter(|r| r.flags.iter().any(|f| f == "reclaim"))
+        .filter(|r| match mode {
+            Mode::Shelve => r.shelved.is_none(),
+            Mode::Expired => r.shelved.as_ref().is_some_and(|s| s.days >= shelf_days),
+            Mode::Destroy => true,
+        })
         .filter(|r| only.as_deref().is_none_or(|s| s == r.task))
         .collect();
     if let Some(slug) = &only {
         if candidates.is_empty() {
             let row = rows.iter().find(|r| &r.task == slug);
             match row {
+                Some(r) if r.flags.iter().any(|f| f == "reclaim") => bail!(
+                    "{}/{} is finished but {}; `{BIN} reap --list` shows what is",
+                    r.project,
+                    r.task,
+                    match (mode, &r.shelved) {
+                        (Mode::Shelve, Some(_)) => "already shelved".to_string(),
+                        (Mode::Expired, Some(s)) => format!(
+                            "only {} days on the shelf (--shelf-days {shelf_days})",
+                            s.days
+                        ),
+                        _ => "was not offered".to_string(),
+                    }
+                ),
                 Some(r) => bail!(
                     "{}/{} is {} with flags [{}]; only reclaim-flagged tasks are reaped",
                     r.project,
@@ -56,8 +102,18 @@ pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
         }
     }
     if candidates.is_empty() {
-        ui::step("nothing to reclaim");
+        ui::step(if mode == Mode::Shelve {
+            "nothing to reclaim"
+        } else {
+            "nothing to delete"
+        });
         return Ok(());
+    }
+    match mode {
+        Mode::Shelve => ui::step(format!(
+            "shelve (stack stopped, nothing deleted; `{BIN} unreap` undoes it):"
+        )),
+        _ => ui::step("DELETE for good (stack and volumes, worktree, merged branch):"),
     }
     for row in &candidates {
         println!(
@@ -86,15 +142,20 @@ pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
             ui::step(format!("{}/{} kept: {why}", row.project, row.task));
             continue;
         }
-        if !args.yes && !confirm(row)? {
+        if !args.yes && !confirm(row, mode)? {
             ui::step(format!("{}/{} kept", row.project, row.task));
             continue;
         }
         let worktree = std::path::Path::new(&row.worktree).canonicalize().ok();
-        match reap_one(paths, row) {
+        let done = if mode == Mode::Shelve {
+            shelve_one(paths, row)
+        } else {
+            reap_one(paths, row)
+        };
+        match done {
             Ok(()) => {
                 reaped += 1;
-                if let (Some(c), Some(w)) = (&cwd, &worktree) {
+                if let (Some(c), Some(w), true) = (&cwd, &worktree, mode != Mode::Shelve) {
                     if c.starts_with(w) {
                         gone_here = Some(format!("{}/{}", row.project, row.task));
                     }
@@ -106,7 +167,14 @@ pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
             }
         }
     }
-    ui::step(format!("reclaimed {reaped}"));
+    ui::step(format!(
+        "{} {reaped}",
+        if mode == Mode::Shelve {
+            "shelved"
+        } else {
+            "reclaimed"
+        }
+    ));
     if let Some(label) = gone_here {
         ui::note(format!(
             "this shell was in {label}, which is gone; cd {}",
@@ -114,18 +182,30 @@ pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
         ));
     }
     if failed > 0 {
-        bail!("{failed} could not be reclaimed");
+        bail!(
+            "{failed} could not be {}",
+            if mode == Mode::Shelve {
+                "shelved"
+            } else {
+                "reclaimed"
+            }
+        );
     }
     Ok(())
 }
 
-fn confirm(row: &Row) -> Result<bool> {
+fn confirm(row: &Row, mode: Mode) -> Result<bool> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
         bail!("say --yes to reap without a terminal (or --list to only look)");
     }
     eprint!(
-        "reap {}/{} ({})? [y/N] ",
+        "{} {}/{} ({})? [y/N] ",
+        if mode == Mode::Shelve {
+            "shelve"
+        } else {
+            "DELETE"
+        },
         row.project,
         row.task,
         row.state.word()
@@ -136,11 +216,69 @@ fn confirm(row: &Row) -> Result<bool> {
     Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }
 
+/// Stop the stack (keeping its volumes and route), then write the marker.
+/// Nothing is deleted, so none of the guards `reap_one` needs apply.
+fn shelve_one(paths: &Paths, row: &Row) -> Result<()> {
+    let project = layout::project(&paths.root, &row.project).context("project vanished")?;
+    let task = project.task(&row.task).context("worktree vanished")?;
+    ui::step(format!(
+        "shelving {}/{} ({})",
+        row.project,
+        row.task,
+        row.state.word()
+    ));
+    // held to the end, so a `reap --destroy` cannot start tearing it down
+    // between the stack stopping and the marker landing
+    let shelf_lock = shelf::lock(paths, &row.project, &row.task)?;
+    let brought_up = routes::read(&paths.stacks_dir(), &row.project, &row.task).is_some()
+        || paths.task_dir(&row.project, &row.task).exists();
+    if brought_up && !manifest::path(&task.dir).is_file() {
+        // nothing is being deleted, so shelve it, but say what is left running
+        ui::note(format!(
+            "its stack is still running: {}/{} is no longer in the worktree, so `{BIN} down` \
+             cannot stop it until that is restored",
+            manifest::DIR,
+            manifest::FILE
+        ));
+    } else if brought_up {
+        // A stack that will not stop is not a reason to refuse: nothing is
+        // being deleted, and `down` is still there to try again.
+        let stopped = stack::prepare(paths, &task).and_then(|p| p.down(paths, false));
+        if let Err(e) = stopped {
+            ui::note(format!(
+                "its stack did not stop ({e:#}); shelved anyway: `{BIN} down {} {}`",
+                row.project, row.task
+            ));
+        }
+    }
+    shelf_lock.put(row.state.word())?;
+    ui::note(format!(
+        "shelved; `{BIN} unreap {} {}` brings it back",
+        row.project, row.task
+    ));
+    Ok(())
+}
+
 fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
     let project = layout::project(&paths.root, &row.project).context("project vanished")?;
     let task = project.task(&row.task).context("worktree vanished")?;
+    // Held until the task is gone: `unreap` and every verb that works on a
+    // task take the same lock to clear the marker, so none can slip in
+    // between the check below and the first thing deleted.
+    let shelf_lock = shelf::lock(paths, &row.project, &row.task)?;
     // still what we looked at?
     unmoved(&task.dir, row)?;
+    // An `unreap`, or going back to work on it, between the list and now. The
+    // generation tells a marker put back within the same second from the one
+    // that was scanned.
+    let scanned = row
+        .shelved
+        .as_ref()
+        .map(|s| (s.since, s.generation.as_str()));
+    let now = shelf_lock.read();
+    if now.as_ref().map(|m| (m.shelved_at, m.generation.as_str())) != scanned {
+        bail!("taken off the shelf (or shelved again) since it was listed; run reap again");
+    }
     if git::is_dirty(&task.dir)? {
         bail!("dirty since the scan");
     }
@@ -197,6 +335,8 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
     if dir.exists() {
         let _ = std::fs::remove_dir_all(dir);
     }
+    // the task is gone; a marker that will not go is harmless, and `task` clears it
+    let _ = shelf_lock.take();
     Ok(())
 }
 
