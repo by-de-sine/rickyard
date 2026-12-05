@@ -94,7 +94,7 @@ fn up_runs_the_compose_lifecycle_in_order() {
         steps.windows(2).all(|w| w[0] < w[1]),
         "steps out of order:\n{stderr}"
     );
-    assert!(stdout.contains("Put the url in the PR body. That is the whole point of it."));
+    assert!(stdout.contains("Hand the url to your reviewer beside the PR link, not in the PR body"));
     assert!(stdout.contains("url       https://alpha-t1.localhost "));
 
     // env file: template copied, our keys written, template's stale port overwritten

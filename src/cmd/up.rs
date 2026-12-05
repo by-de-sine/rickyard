@@ -71,8 +71,9 @@ pub fn launch_and_wait(paths: &Paths, task: &Task) -> Result<()> {
     }
 }
 
-/// The block every helper ended with. Put the url in the PR body. That is
-/// the whole point of it.
+/// The block every helper ended with. The url goes to whoever reviews the
+/// work, beside the PR link and not in its body: it names this machine, and
+/// most of a PR's readers never build here.
 pub fn summary(paths: &Paths, task: &Task, prepared: &stack::Prepared) -> Result<()> {
     println!("==> stack up");
     println!("    project   {}", task.project.name);
@@ -93,7 +94,7 @@ pub fn summary(paths: &Paths, task: &Task, prepared: &stack::Prepared) -> Result
                 );
             }
             println!();
-            println!("    Put the url in the PR body. That is the whole point of it.");
+            println!("    Hand the url to your reviewer beside the PR link, not in the PR body: it is this machine's, not the project's.");
         }
         None => println!(
             "    url       none ({} declares no preview port)",
