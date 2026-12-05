@@ -25,7 +25,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Verb {
-    /// Lay out a project: bare clone as .bare, main/ as the integration worktree
+    /// Lay out a project: bare clone as .bare, main/ as the integration worktree; or start a new one
     Init(InitArgs),
     /// Start a task (or return to it): a worktree on a branch named after it
     Task(TaskArgs),
@@ -64,11 +64,27 @@ pub enum Verb {
 
 #[derive(Args)]
 pub struct InitArgs {
-    /// Git URL, or a local path, to clone
-    pub url: String,
+    /// A git URL or a local path to clone, or a bare name for a new project
+    #[arg(value_name = "URL|NAME")]
+    pub source: String,
     /// Project name; default: the last path segment of the URL without .git
     #[arg(long)]
     pub name: Option<String>,
+    /// New project: who owns the GitHub repository (default: the account `gh` is logged in as)
+    #[arg(long, value_name = "OWNER")]
+    pub owner: Option<String>,
+    /// New project: create the repository public (default private)
+    #[arg(long, conflicts_with = "private")]
+    pub public: bool,
+    /// New project: create the repository private (the default)
+    #[arg(long)]
+    pub private: bool,
+    /// New project: leave it local, with nowhere to push yet
+    #[arg(long, conflicts_with_all = ["remote", "owner", "public", "private"])]
+    pub no_remote: bool,
+    /// New project: push to this existing, empty remote instead of creating one
+    #[arg(long, value_name = "URL", conflicts_with_all = ["owner", "public", "private"])]
+    pub remote: Option<String>,
 }
 
 #[derive(Args)]
@@ -176,11 +192,13 @@ pub struct TrustArgs {
 
 #[derive(Args)]
 pub struct CompleteArgs {
-    /// One of: verbs, projects, tasks, names
+    /// One of: verbs, projects, tasks, names, line
     #[arg(value_name = "WHAT", required_unless_present = "shell")]
     pub what: Option<String>,
-    /// For `tasks`: only this project's
-    pub project: Option<String>,
+    /// `tasks`: only this project's. `line`: the index of the word being
+    /// completed (1 is the verb), then every word after the command name
+    #[arg(value_name = "ARG", trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+    pub rest: Vec<String>,
     /// Print a completion script for this shell instead
     #[arg(long, value_parser = ["bash", "zsh"])]
     pub shell: Option<String>,
@@ -227,7 +245,7 @@ pub fn run() -> Result<()> {
         Verb::Reap(args) => cmd::reap::run(&paths, args),
         Verb::Unreap(args) => cmd::unreap::run(&paths, &ctx, args),
         Verb::Trust(args) => cmd::trust::run(&paths, &ctx, args),
-        Verb::Complete(args) => cmd::complete::run(&paths, args),
+        Verb::Complete(args) => cmd::complete::run(&paths, &ctx, args),
         Verb::Worker(args) => cmd::worker::run(&paths, &ctx, args),
     }
 }
@@ -239,6 +257,20 @@ pub fn verbs() -> Vec<String> {
         .filter(|c| !c.is_hide_set())
         .map(|c| c.get_name().to_string())
         .collect()
+}
+
+/// The long flags a verb takes, from the one definition, for `complete line`.
+pub fn flags(verb: &str) -> Vec<String> {
+    let cmd = Cli::command();
+    cmd.find_subcommand(verb)
+        .map(|c| {
+            c.get_arguments()
+                .filter_map(|a| a.get_long())
+                .filter(|l| !["help", "version"].contains(l))
+                .map(|l| format!("--{l}"))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn print_help(verb: &str) -> Result<()> {

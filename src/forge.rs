@@ -281,3 +281,68 @@ pub fn find<'a>(
             .min_by_key(|p| rank(p))
     })
 }
+
+/// A new GitHub repository, through `gh`: `owner/name`, private unless
+/// `public`. The owner defaults to the account `gh` is logged in as. Returns
+/// the clone URL. Only `gh` creates one: the REST route needs to know whether
+/// the owner is a user or an organisation, and `gh` already does.
+pub fn create_github_repo(
+    owner: Option<&str>,
+    name: &str,
+    public: bool,
+    cwd: &Path,
+) -> Result<String> {
+    if !crate::runtime::on_path("gh") {
+        return Err(anyhow!(
+            "gh is not installed, so no repository was created (--remote <url> names one that exists)"
+        ));
+    }
+    let owner = match owner {
+        Some(o) => o.to_string(),
+        None => {
+            let out = Command::new("gh")
+                .args(["api", "user", "-q", ".login"])
+                .output()
+                .context("running gh api user")?;
+            let login = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !out.status.success() || login.is_empty() {
+                return Err(anyhow!(
+                    "gh is not logged in, so there is no owner to create it under (--owner names one)"
+                ));
+            }
+            login
+        }
+    };
+    let out = Command::new("gh")
+        .args([
+            "repo",
+            "create",
+            &format!("{owner}/{name}"),
+            if public { "--public" } else { "--private" },
+        ])
+        .current_dir(cwd)
+        .output()
+        .context("running gh repo create")?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        let last = why.trim().lines().last().unwrap_or("").to_string();
+        let denied = [
+            "403",
+            "permission",
+            "forbidden",
+            "not accessible",
+            "not authorized",
+        ]
+        .iter()
+        .any(|w| why.to_lowercase().contains(w));
+        return Err(anyhow!(
+            "{}",
+            if denied {
+                format!("your token cannot create a repository under {owner} ({last})")
+            } else {
+                format!("could not create {owner}/{name}: {last}")
+            }
+        ));
+    }
+    Ok(format!("https://github.com/{owner}/{name}.git"))
+}

@@ -144,3 +144,41 @@ pub fn local_default_branch(repo: &Path) -> Option<String> {
 pub fn short(sha: &str) -> &str {
     &sha[..sha.len().min(7)]
 }
+
+/// Write `data` as a blob into `repo`'s object store; its id.
+pub fn hash_object(repo: &Path, data: &[u8]) -> Result<String> {
+    with_stdin(repo, &["hash-object", "-w", "--stdin"], data)
+}
+
+/// Write a tree from `git mktree` input; its id.
+pub fn mktree(repo: &Path, listing: &str) -> Result<String> {
+    with_stdin(repo, &["mktree"], listing.as_bytes())
+}
+
+fn with_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<String> {
+    use std::io::Write;
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("running git {}", args.join(" ")))?;
+    child
+        .stdin
+        .take()
+        .context("git stdin")?
+        .write_all(input)
+        .with_context(|| format!("writing to git {}", args.join(" ")))?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
