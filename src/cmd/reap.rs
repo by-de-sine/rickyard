@@ -324,19 +324,24 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
     let sessions = crate::history::sessions(paths, &task);
     let shared = sessions
         .as_ref()
-        .and_then(|s| crate::history::shared_with(paths, &task, s));
+        .map(|s| crate::history::shared_with(paths, &task, s));
     git::run(
         &project.bare(),
         &["worktree", "remove", &task.dir.to_string_lossy()],
     )?;
     ui::note(format!("worktree {} removed", task.dir.display()));
     match (sessions, shared) {
-        (Some(sessions), Some(other)) => ui::note(format!(
+        (Some(sessions), Some(Ok(Some(other)))) => ui::note(format!(
             "agent sessions left where they are, {}: {other} keeps its sessions in the \
              same folder",
             sessions.display()
         )),
-        (Some(sessions), None) => crate::history::keep(paths, &row.project, &row.task, &sessions),
+        (Some(sessions), Some(Err(e))) => ui::note(format!(
+            "agent sessions left where they are, {}: could not tell whether another task \
+             shares the folder ({e:#})",
+            sessions.display()
+        )),
+        (Some(sessions), _) => crate::history::keep(paths, &row.project, &row.task, &sessions),
         (None, _) => {}
     }
     if let Some(branch) = &row.branch {

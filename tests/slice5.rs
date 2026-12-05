@@ -667,7 +667,11 @@ fn doctor_finds_what_reap_does_not_take_and_fixes_only_when_told() {
     assert!(!f.state.join("stacks/alpha--ghost").exists());
     assert!(!f.runtime.join("alpha-orphan.app.state").exists());
     assert!(!f.runtime.join("dangling-images").exists());
-    assert!(!f.runtime.join("dangling-volumes").exists());
+    // only the anonymous one went: the two that someone named are still there
+    assert_eq!(
+        f.read(&f.runtime.join("dangling-volumes")),
+        format!("{}\nalpha_named_cache\n", "b".repeat(64))
+    );
     assert!(!f.git_ok(
         &bare,
         &["rev-parse", "--verify", "-q", "refs/heads/left-behind"]

@@ -308,12 +308,37 @@ fn capture(runtime: &Runtime, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// `capture` for a whole section's scan: a runtime that would not answer
+/// is a finding of its own, since "nothing found" would be a claim this
+/// cannot make.
+fn scan(runtime: &Runtime, args: &[&str], what: &str, out: &mut Vec<Finding>) -> Option<String> {
+    let failed = match runtime.cmd().args(args).output() {
+        Ok(o) if o.status.success() => {
+            return Some(String::from_utf8_lossy(&o.stdout).into_owned())
+        }
+        Ok(o) => String::from_utf8_lossy(&o.stderr)
+            .lines()
+            .next()
+            .unwrap_or("it failed")
+            .trim()
+            .to_string(),
+        Err(e) => e.to_string(),
+    };
+    out.push(Finding {
+        section: "not checked: the runtime did not answer",
+        subject: what.to_string(),
+        detail: failed,
+        fix: None,
+    });
+    None
+}
+
 /// Containers whose compose project was started with one of this tool's
 /// generated overrides, and whose working directory no longer exists. The
 /// override's path is the evidence that the stack is ours; a compose
 /// project that merely has a similar name is never touched.
 fn orphan_stacks(paths: &Paths, runtime: &Runtime, out: &mut Vec<Finding>) {
-    let Some(ids) = capture(
+    let Some(ids) = scan(
         runtime,
         &[
             "ps",
@@ -322,6 +347,8 @@ fn orphan_stacks(paths: &Paths, runtime: &Runtime, out: &mut Vec<Finding>) {
             "--filter",
             "label=com.docker.compose.project",
         ],
+        "stacks",
+        out,
     ) else {
         return;
     };
@@ -334,7 +361,7 @@ fn orphan_stacks(paths: &Paths, runtime: &Runtime, out: &mut Vec<Finding>) {
                           {{index .Config.Labels \"com.docker.compose.project.config_files\"}}";
     let mut args = vec!["inspect", "-f", FORMAT];
     args.extend(ids.iter().copied());
-    let Some(text) = capture(runtime, &args) else {
+    let Some(text) = scan(runtime, &args, "stacks", out) else {
         return;
     };
     // a stack is this tool's when one of its compose files is an override
@@ -381,7 +408,12 @@ fn orphan_stacks(paths: &Paths, runtime: &Runtime, out: &mut Vec<Finding>) {
 }
 
 fn images(runtime: &Runtime, out: &mut Vec<Finding>) {
-    let Some(text) = capture(runtime, &["image", "ls", "-q", "--filter", "dangling=true"]) else {
+    let Some(text) = scan(
+        runtime,
+        &["image", "ls", "-q", "--filter", "dangling=true"],
+        "images",
+        out,
+    ) else {
         return;
     };
     let n = text.lines().filter(|l| !l.trim().is_empty()).count();
@@ -396,9 +428,11 @@ fn images(runtime: &Runtime, out: &mut Vec<Finding>) {
 }
 
 fn volumes(runtime: &Runtime, out: &mut Vec<Finding>) {
-    let Some(text) = capture(
+    let Some(text) = scan(
         runtime,
         &["volume", "ls", "-q", "--filter", "dangling=true"],
+        "volumes",
+        out,
     ) else {
         return;
     };
@@ -542,6 +576,16 @@ fn apply(paths: &Paths, fix: Fix) -> Result<String> {
     match fix {
         Fix::Salvage { worktree, key } => salvage(paths, &worktree, &key),
         Fix::Route { project, slug } => {
+            // found with no worktree; an `up` since then has written this
+            // record again, and removing it would take the task's route
+            if layout::project(&paths.root, &project)
+                .and_then(|p| p.task(&slug))
+                .is_some()
+            {
+                return Ok(format!(
+                    "{project}/{slug} is back; its record was left alone"
+                ));
+            }
             routes::remove(&paths.stacks_dir(), &project, &slug)?;
             router::publish(paths)?;
             Ok("record removed".to_string())
@@ -648,24 +692,25 @@ fn salvage(paths: &Paths, worktree: &Path, key: &str) -> Result<String> {
         }
     }
     let archive = archive.context("no free name for the archive")?;
-    let mut child = Command::new("tar")
+    // the list goes in a file, not down a pipe: tar reports as it reads,
+    // and a pipe each side is waiting on the other to drain never ends
+    let names = archive.with_extension("list");
+    std::fs::write(&names, &list).with_context(|| format!("writing {}", names.display()))?;
+    let out = Command::new("tar")
         .arg("-czf")
         .arg(&archive)
         .arg("-C")
         .arg(worktree)
-        .args(["--null", "-T", "-"])
-        .stdin(Stdio::piped())
+        .arg("--null")
+        .arg("-T")
+        .arg(&names)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .spawn()
-        .context("running tar")?;
-    child
-        .stdin
-        .take()
-        .context("tar stdin")?
-        .write_all(&list)
-        .context("handing tar the list")?;
-    let out = child.wait_with_output()?;
+        .output()
+        .context("running tar");
+    let _ = std::fs::remove_file(&names);
+    let out = out?;
     if !out.status.success() {
         let _ = std::fs::remove_file(&archive);
         bail!("tar: {}", String::from_utf8_lossy(&out.stderr).trim());

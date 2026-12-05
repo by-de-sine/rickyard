@@ -80,7 +80,7 @@ case "$cmd" in
     esac;;
   image)
     case "$1" in
-      ls) cat "$d/dangling-images" 2>/dev/null;;
+      ls) cat "$d/dangling-images" 2>/dev/null || true;;
       prune) rm -f "$d/dangling-images";;
       *) echo "${STUB_PLATFORM:-linux amd64}";;
     esac;;
@@ -108,8 +108,12 @@ case "$cmd" in
     ;;
   volume)
     case "$1" in
-      ls) cat "$d/dangling-volumes" 2>/dev/null;;
-      rm) rm -f "$d/dangling-volumes";;
+      ls) cat "$d/dangling-volumes" 2>/dev/null || true;;
+      rm) shift
+          for n in "$@"; do
+            grep -vx -- "$n" "$d/dangling-volumes" > "$d/dangling-volumes.n" 2>/dev/null
+            mv "$d/dangling-volumes.n" "$d/dangling-volumes"
+          done;;
       inspect)
         for n in "$@"; do :; done   # the name is the last argument
         if grep -qx "$n" "$d/dangling-volumes" 2>/dev/null; then

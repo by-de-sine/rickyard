@@ -11,6 +11,13 @@
 //! embedded and the file is only larger. Whatever is still loaded from
 //! elsewhere is listed, and the exit status is 1: the file was written, but
 //! it is not self-contained.
+//!
+//! This reads HTML and CSS well enough to bundle a page someone wrote, not
+//! as a browser does. Known limits: a `<base href>` is not applied; an
+//! image's `srcset` candidates are dropped in favour of its inlined `src`;
+//! a module script that imports other files is left as a file (and so
+//! reported); CSS is searched as text with comments removed, so a `url`
+//! spelled with escapes is not seen.
 
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeSet;
@@ -50,7 +57,15 @@ pub fn run(paths: &Paths, args: ShareArgs) -> Result<()> {
     let out = dir.join(&name);
     // the bundle is written over whatever is at `out`; the page itself, by
     // any name that reaches it, is the one file that must not be
-    if out.canonicalize().is_ok_and(|o| o == src) {
+    let same_file = |a: &Path, b: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    };
+    // a symlink resolves to the page; a hard link is the page under another name
+    if out.canonicalize().is_ok_and(|o| o == src) || same_file(&out, &src) {
         bail!(
             "{} is the page itself; give the bundle another name or --dir",
             out.display()
@@ -195,6 +210,8 @@ fn tags(html: &str) -> Vec<Tag> {
                 j += 1;
                 continue;
             }
+            // `a&amp;b.png` names the file `a&b.png`
+            let value = decode_references(&value).unwrap_or(value);
             attrs.push((key, value));
         }
         let Some(end) = closed else {
@@ -202,9 +219,8 @@ fn tags(html: &str) -> Vec<Tag> {
         };
         i = end;
         if TEXT_BODIES.contains(&name.as_str()) {
-            let close = format!("</{name}");
-            if let Some(e) = lower[end..].find(&close) {
-                i = end + e;
+            if let Some(e) = end_tag(&lower, end, &name) {
+                i = e;
             }
         }
         out.push(Tag {
@@ -215,6 +231,23 @@ fn tags(html: &str) -> Vec<Tag> {
         });
     }
     out
+}
+
+/// Where `</name` begins at or after `from`, as an end tag and not the
+/// start of a longer name: `</textarea-note>` does not close a textarea.
+/// `lower` is the page in lower case.
+fn end_tag(lower: &str, from: usize, name: &str) -> Option<usize> {
+    let close = format!("</{name}");
+    let mut at = from;
+    while let Some(e) = lower[at..].find(&close) {
+        let start = at + e;
+        let after = lower.as_bytes().get(start + close.len());
+        if !after.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-') {
+            return Some(start);
+        }
+        at = start + close.len();
+    }
+    None
 }
 
 fn is_remote(url: &str) -> bool {
@@ -271,7 +304,10 @@ fn attr_text(k: &str, v: &str) -> String {
     if v.is_empty() {
         format!(" {k}")
     } else {
-        format!(" {k}=\"{}\"", v.replace('"', "&quot;"))
+        format!(
+            " {k}=\"{}\"",
+            v.replace('&', "&amp;").replace('"', "&quot;")
+        )
     }
 }
 
@@ -333,8 +369,11 @@ fn inline_local(html: &str, base: &Path) -> String {
                 tag.attr("href")
                     .filter(|h| stylesheet && !is_remote(h))
                     .and_then(|h| under_base(base, h))
-                    .and_then(|p| std::fs::read_to_string(p).ok())
-                    .map(|css| {
+                    .and_then(|p| Some((css_dir(base, &p), std::fs::read_to_string(p).ok()?)))
+                    .map(|(dir, css)| {
+                        // what the stylesheet names is beside the
+                        // stylesheet, not beside the page it now sits in
+                        let css = rebase_css(&css, &dir);
                         // only under the condition the link had
                         let media = tag
                             .attr("media")
@@ -353,15 +392,24 @@ fn inline_local(html: &str, base: &Path) -> String {
                 .and_then(|s| under_base(base, s))
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .and_then(|js| {
-                    let close = lower[tag.end..].find("</script")?;
-                    let after = html[tag.end + close..].find('>')?;
-                    let end = tag.end + close + after + 1;
+                    let close = end_tag(&lower, tag.end, "script")?;
+                    let end = close + html[close..].find('>')? + 1;
+                    // a module that imports other files finds them from its
+                    // own URL, which a data URL does not have: it stays a
+                    // file, and is reported as one the bundle does not carry
+                    let module = tag.attr("type").is_some_and(|t| t.trim() == "module");
+                    if module && js.contains("import") {
+                        return None;
+                    }
                     // `defer`, `async` and modules run when an external
                     // script would, and an inline one does not; and an
                     // inlined `</script>` would end the element early. Those
                     // keep their tag and carry the source as a data URL.
                     let scheduled = tag.attrs.iter().any(|(k, v)| {
-                        k == "defer" || k == "async" || (k == "type" && v.trim() == "module")
+                        k == "defer"
+                            || k == "async"
+                            || k == "nomodule"
+                            || (k == "type" && v.trim() == "module")
                     });
                     if scheduled || js.to_ascii_lowercase().contains("</script") {
                         let mut rebuilt = String::from("<script");
@@ -418,6 +466,105 @@ fn inline_local(html: &str, base: &Path) -> String {
     out
 }
 
+/// The stylesheet's directory, relative to the page's: `css/` for
+/// `css/site.css`, empty for one beside the page.
+fn css_dir(base: &Path, sheet: &Path) -> String {
+    let rel = base
+        .canonicalize()
+        .ok()
+        .and_then(|b| sheet.parent()?.strip_prefix(b).ok().map(Path::to_path_buf))
+        .unwrap_or_default();
+    match rel.to_string_lossy().as_ref() {
+        "" => String::new(),
+        dir => format!("{dir}/"),
+    }
+}
+
+/// CSS with its comments blanked out, the same length, so a position in
+/// one is a position in the other.
+fn without_comments(css: &str) -> String {
+    let mut out = css.to_string().into_bytes();
+    let mut at = 0;
+    while let Some(i) = css[at..].find("/*") {
+        let start = at + i;
+        let end = css[start + 2..]
+            .find("*/")
+            .map(|e| start + 2 + e + 2)
+            .unwrap_or(css.len());
+        for b in &mut out[start..end] {
+            if !b.is_ascii_whitespace() {
+                *b = b' ';
+            }
+        }
+        at = end;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The byte ranges of what a stylesheet loads: the inside of each `url(…)`
+/// and of each quoted `@import`, quotes excluded. Keywords in any case,
+/// comments ignored.
+fn css_loads(css: &str) -> Vec<(usize, usize)> {
+    let low = without_comments(css).to_ascii_lowercase();
+    let mut out = Vec::new();
+    let trimmed = |from: usize, to: usize| {
+        let inner = &css[from..to];
+        let lead = inner.len() - inner.trim_start().len();
+        let inner = inner.trim();
+        let quoted = inner.len() >= 2
+            && inner.starts_with(['"', '\''])
+            && inner.ends_with(inner.chars().next().unwrap_or('"'));
+        let start = from + lead + usize::from(quoted);
+        (start, start + inner.len() - 2 * usize::from(quoted))
+    };
+    let mut at = 0;
+    while let Some(i) = low[at..].find("url(") {
+        let from = at + i + 4;
+        let end = low[from..].find(')').map(|e| from + e).unwrap_or(css.len());
+        out.push(trimmed(from, end));
+        at = end;
+    }
+    let mut at = 0;
+    while let Some(i) = low[at..].find("@import") {
+        at += i + 7;
+        let tail = low[at..].trim_start();
+        let from = at + (low[at..].len() - tail.len());
+        if let Some(quote) = tail.chars().next().filter(|c| *c == '"' || *c == '\'') {
+            if let Some(end) = tail[1..].find(quote) {
+                out.push((from + 1, from + 1 + end));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// A stylesheet's relative references, as they are from the page: `dir`
+/// put in front of each. Remote and inert ones, and ones from the site
+/// root, are as they were.
+fn rebase_css(css: &str, dir: &str) -> String {
+    if dir.is_empty() {
+        return css.to_string();
+    }
+    let mut out = String::with_capacity(css.len());
+    let mut at = 0;
+    for (start, end) in css_loads(css) {
+        if start < at || start > end {
+            continue;
+        }
+        let url = &css[start..end];
+        out.push_str(&css[at..start]);
+        if !is_remote(url) && !is_inert(url) && !url.starts_with('/') {
+            out.push_str(dir);
+        }
+        out.push_str(url);
+        at = end;
+    }
+    out.push_str(&css[at..]);
+    out
+}
+
 /// CSS as the body of a `<style>`: the element ends at the first `</style`,
 /// even inside a CSS string, so that sequence is written with an escaped
 /// slash, which CSS reads as the same character.
@@ -436,7 +583,9 @@ fn css_in_style(css: &str) -> String {
 
 fn fetch(url: &str, browser: bool) -> Option<Vec<u8>> {
     let mut cmd = Command::new("curl");
-    cmd.args(["-fsSL", "--max-time", "45"]);
+    // https only and no redirects: the two hosts asked are the font
+    // service's, and nothing it answers may send this elsewhere
+    cmd.args(["-fsS", "--proto", "=https", "--max-time", "45"]);
     if browser {
         // without a browser's name the font service answers with TTF, not woff2
         cmd.args(["-A", UA]);
@@ -645,17 +794,30 @@ fn latin_faces(css: &str) -> Vec<Face> {
             let tail = &block[u + 4..];
             let stop = tail.find(')')?;
             let url = tail[..stop].trim().trim_matches(['\'', '"']);
-            (url.starts_with("https://") && url.ends_with(".woff2")).then(|| url.to_string())
+            (url.starts_with("https://fonts.gstatic.com/") && url.ends_with(".woff2"))
+                .then(|| url.to_string())
         });
         let (Some(url), Some(family)) = (url, css_value(block, "font-family")) else {
             continue;
         };
+        // these are written into a stylesheet of the bundle: a name, a
+        // keyword and a number or two, and nothing that could end a string
+        // or the element
+        let plain = |v: &str| {
+            !v.is_empty()
+                && v.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        };
+        let family = family.trim_matches(['\'', '"']);
+        let style = css_value(block, "font-style").unwrap_or("normal");
+        let weight = css_value(block, "font-weight").unwrap_or("400");
+        if !plain(family) || !plain(style) || !plain(weight) {
+            continue;
+        }
         out.push(Face {
-            family: family.trim_matches(['\'', '"']).to_string(),
-            style: css_value(block, "font-style")
-                .unwrap_or("normal")
-                .to_string(),
-            weight: css_value(block, "font-weight").unwrap_or("400").to_string(),
+            family: family.to_string(),
+            style: style.to_string(),
+            weight: weight.to_string(),
             url,
         });
     }
@@ -680,15 +842,17 @@ fn inline_google_fonts(
     if !all.iter().any(is_sheet) {
         return (html, None);
     }
-    let chars = used_chars(&html);
+    // text a stylesheet generates (`content:`) is not in the markup, so
+    // a page that has any keeps its whole faces
+    let generates = html.to_ascii_lowercase().contains("content:");
+    let chars = if generates { None } else { used_chars(&html) };
     let (mut before, mut after) = (0, 0);
-    let mut faces = Vec::new();
-    // the tags that go: the stylesheets wholly embedded
-    let mut gone = Vec::new();
+    // each embedded stylesheet, by where its link starts: what replaces it
+    let mut embedded_at: Vec<(usize, String)> = Vec::new();
     let mut kept = 0;
     for link in all.iter().filter(|t| is_sheet(t)) {
-        let href = link.attr("href").unwrap_or_default().replace("&amp;", "&");
-        let wanted = fetch(&href, true)
+        let href = link.attr("href").unwrap_or_default();
+        let wanted = fetch(href, true)
             .and_then(|b| String::from_utf8(b).ok())
             .map(|css| latin_faces(&css))
             .unwrap_or_default();
@@ -719,39 +883,58 @@ fn inline_google_fonts(
         }
         before += raw_size;
         after += cut_size;
-        faces.extend(embedded);
-        gone.push(link.start);
+        // where the link was, and under the condition it had
+        let media = link
+            .attr("media")
+            .filter(|m| !m.trim().is_empty())
+            .map(|m| attr_text("media", m))
+            .unwrap_or_default();
+        embedded_at.push((
+            link.start,
+            format!(
+                "<style{media}>\n/* Fonts embedded as data URIs, cut down to the characters \
+                 this page\n   uses. Nothing is fetched from the network. */\n{}\n</style>",
+                embedded.join("\n")
+            ),
+        ));
     }
-    if faces.is_empty() {
+    if embedded_at.is_empty() {
         return (html, None);
     }
-    // the embedded stylesheets go, and the preconnects that only served
-    // them once no stylesheet is left to need one
-    let mut stripped = String::with_capacity(html.len());
+    // Each embedded stylesheet's link becomes its faces, in place. The
+    // hints that only served the font service go once no stylesheet is
+    // left to need one: a preconnect or dns-prefetch to one of its two
+    // origins, and nothing else that merely mentions them.
+    let font_origin = |h: &str| {
+        let h = h.trim().trim_end_matches('/');
+        ["fonts.googleapis.com", "fonts.gstatic.com"]
+            .iter()
+            .any(|host| h == format!("https://{host}") || h == format!("//{host}"))
+    };
+    let mut page = String::with_capacity(html.len());
     let mut at = 0;
     for tag in &all {
-        let preconnect = kept == 0
+        if tag.start < at {
+            continue;
+        }
+        let block = embedded_at.iter().find(|(start, _)| *start == tag.start);
+        let hint = kept == 0
             && tag.name == "link"
-            && !is_sheet(tag)
-            && tag.attr("href").is_some_and(|h| {
-                h.contains("fonts.googleapis.com") || h.contains("fonts.gstatic.com")
-            });
-        if (gone.contains(&tag.start) || preconnect) && tag.start >= at {
-            stripped.push_str(&html[at..tag.start]);
+            && tag.attr("rel").is_some_and(|r| {
+                r.to_ascii_lowercase()
+                    .split_whitespace()
+                    .any(|w| w == "preconnect" || w == "dns-prefetch")
+            })
+            && tag.attr("href").is_some_and(font_origin);
+        if block.is_some() || hint {
+            page.push_str(&html[at..tag.start]);
+            if let Some((_, block)) = block {
+                page.push_str(block);
+            }
             at = tag.end;
         }
     }
-    stripped.push_str(&html[at..]);
-    let block = format!(
-        "<style>\n/* Fonts embedded as data URIs, cut down to the characters this page\n   \
-         uses. Nothing is fetched from the network. */\n{}\n</style>\n",
-        faces.join("\n")
-    );
-    let lower = stripped.to_ascii_lowercase();
-    let page = match lower.find("</head>") {
-        Some(i) => format!("{}{block}{}", &stripped[..i], &stripped[i..]),
-        None => format!("{block}{stripped}"),
-    };
+    page.push_str(&html[at..]);
     (page, Some((before, after)))
 }
 
@@ -791,6 +974,32 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;")
 }
 
+/// The URLs of a `srcset`. A candidate is a URL, then descriptors up to a
+/// comma; the URL itself runs to whitespace and may hold commas (a data
+/// URL does), so the value is not split on them.
+fn srcset_urls(set: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = set;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+        if rest.is_empty() {
+            return out;
+        }
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let url = &rest[..end];
+        rest = &rest[end..];
+        match url.strip_suffix(',') {
+            // no descriptors: the comma ended the candidate
+            Some(url) => out.push(url.trim_end_matches(',')),
+            None => {
+                out.push(url);
+                // the descriptors, up to the comma that ends them
+                rest = rest.find(',').map(|i| &rest[i + 1..]).unwrap_or("");
+            }
+        }
+    }
+}
+
 /// What the bundle would still fetch: `(remote URLs, local files it does
 /// not carry)`. Links a reader follows (`<a href>`) are not loads.
 fn leftovers(html: &str) -> (Vec<String>, Vec<String>) {
@@ -824,52 +1033,27 @@ fn leftovers(html: &str) -> (Vec<String>, Vec<String>) {
             }
         }
         if let Some(set) = tag.attr("srcset") {
-            for candidate in set.split(',') {
-                if let Some(url) = candidate.split_whitespace().next() {
-                    note(url);
-                }
+            for url in srcset_urls(set) {
+                note(url);
             }
         }
     }
     // stylesheets, inline now: `url(...)` and `@import` where CSS is read,
     // which is a `<style>` body or a `style` attribute and nowhere else
     let lower = html.to_ascii_lowercase();
-    let mut sheets: Vec<&str> = Vec::new();
+    let mut sheets: Vec<String> = Vec::new();
     for tag in tags(html) {
         if tag.name == "style" {
-            let end = lower[tag.end..]
-                .find("</style")
-                .map(|e| tag.end + e)
-                .unwrap_or(html.len());
-            sheets.push(&html[tag.end..end]);
+            let end = end_tag(&lower, tag.end, "style").unwrap_or(html.len());
+            sheets.push(html[tag.end..end].to_string());
         }
-        if let Some(i) = tag.attrs.iter().position(|(k, _)| k == "style") {
-            // the value as it stands in the source, so it borrows from `html`
-            let value = &tag.attrs[i].1;
-            if let Some(off) = html[tag.start..tag.end].find(value.as_str()) {
-                sheets.push(&html[tag.start + off..tag.start + off + value.len()]);
-            }
+        if let Some(value) = tag.attr("style") {
+            sheets.push(value.to_string());
         }
     }
-    for css in sheets {
-        // CSS keywords are matched whatever their case; values keep theirs
-        let low = css.to_ascii_lowercase();
-        let mut at = 0;
-        while let Some(i) = low[at..].find("url(") {
-            let from = at + i + 4;
-            let end = css[from..].find(')').map(|e| from + e).unwrap_or(css.len());
-            note(css[from..end].trim().trim_matches(['\'', '"']));
-            at = end;
-        }
-        let mut at = 0;
-        while let Some(i) = low[at..].find("@import") {
-            at += i + 7;
-            let tail = css[at..].trim_start();
-            if let Some(quote) = tail.chars().next().filter(|c| *c == '"' || *c == '\'') {
-                if let Some(end) = tail[1..].find(quote) {
-                    note(&tail[1..1 + end]);
-                }
-            }
+    for css in &sheets {
+        for (start, end) in css_loads(css) {
+            note(&css[start..end]);
         }
     }
     (remote.into_iter().collect(), dangling.into_iter().collect())
@@ -1036,6 +1220,64 @@ mod tests {
     }
 
     #[test]
+    fn a_stylesheet_in_a_folder_still_names_its_own_neighbours() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("css")).unwrap();
+        std::fs::write(
+            tmp.path().join("css/site.css"),
+            "@import \"theme.css\"; /* url(old.png) */ a{background:URL( 'img/bg.png' )} \
+             b{background:url(/root.png)} c{background:url(https://x.example/c.png)}",
+        )
+        .unwrap();
+        let out = inline_local("<link rel=stylesheet href=css/site.css>", tmp.path());
+        assert!(out.contains("@import \"css/theme.css\""), "{out}");
+        assert!(out.contains("URL( 'css/img/bg.png' )"), "{out}");
+        assert!(out.contains("url(/root.png)"), "{out}");
+        let (remote, dangling) = leftovers(&out);
+        assert_eq!(remote, ["https://x.example/c.png"]);
+        // the comment's file is not a load
+        assert_eq!(dangling, ["/root.png", "css/img/bg.png", "css/theme.css"]);
+    }
+
+    #[test]
+    fn a_module_that_imports_stays_a_file_and_a_fallback_stays_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("main.js"), "import './util.js';").unwrap();
+        std::fs::write(tmp.path().join("old.js"), "legacy()").unwrap();
+        let html = "<script type=module src=main.js></script>\
+                    <script nomodule src=old.js></script>";
+        let out = inline_local(html, tmp.path());
+        assert!(
+            out.starts_with("<script type=module src=main.js></script>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<script nomodule src=\"data:text/javascript;base64,"),
+            "{out}"
+        );
+        assert_eq!(leftovers(&out).1, ["main.js"]);
+    }
+
+    #[test]
+    fn attributes_and_end_tags_are_read_as_html_reads_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a&b.png"), [1u8]).unwrap();
+        std::fs::write(tmp.path().join("dot.png"), [1u8]).unwrap();
+        let html = "<img src=\"a&amp;b.png\" alt=\"R&amp;D\">\
+                    <textarea></textarea-note><img src=\"dot.png\"></textarea>";
+        let out = inline_local(html, tmp.path());
+        assert!(
+            out.starts_with("<img src=\"data:image/png;base64,AQ==\" alt=\"R&amp;D\">"),
+            "{out}"
+        );
+        assert!(out.ends_with("<img src=\"dot.png\"></textarea>"), "{out}");
+        assert_eq!(
+            srcset_urls("data:image/png;base64,AA== 1x, big.png 2x,small.png"),
+            ["data:image/png;base64,AA==", "big.png", "small.png"]
+        );
+    }
+
+    #[test]
     fn only_css_is_read_as_css_and_in_any_case() {
         let html = "<p>Use url(example.png) here.</p><!-- url(c.png) -->\
                     <script>let s = 'url(s.png)';</script>\
@@ -1054,8 +1296,10 @@ mod tests {
                  src: url(https://fonts.gstatic.com/s/{family}.woff2) format('woff2');\n}}\n"
             )
         };
-        let html = "<head><link rel=preconnect href=\"https://fonts.gstatic.com\">\
-                    <link rel=stylesheet href=\"https://fonts.googleapis.com/css2?family=Inter\">\
+        let html = "<head><script>const marker = \"</head>\";</script>\
+                    <link rel=preconnect href=\"https://fonts.gstatic.com\">\
+                    <link rel=stylesheet href=\"local.css?from=fonts.gstatic.com\">\
+                    <link rel=stylesheet media=print href=\"https://fonts.googleapis.com/css2?family=Inter\">\
                     <link rel=stylesheet href=\"https://fonts.googleapis.com/css2?family=Roboto\">\
                     </head><p>&unknownreference;</p>"
             .to_string();
@@ -1085,7 +1329,21 @@ mod tests {
             }
         };
         let (out, _) = inline_google_fonts(html, &fetch);
-        assert_eq!(leftovers(&out), (vec![], vec![]));
+        assert_eq!(
+            leftovers(&out),
+            (vec![], vec!["local.css?from=fonts.gstatic.com".to_string()]),
+            "a stylesheet that only mentions the font host is not the font service's"
+        );
+        assert!(!out.contains("rel=preconnect"), "{out}");
+        // in place, under the link's own condition, and not inside the script
+        assert!(
+            out.contains("const marker = \"</head>\";</script>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<style media=\"print\">\n/* Fonts embedded"),
+            "{out}"
+        );
     }
 
     #[test]

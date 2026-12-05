@@ -80,6 +80,15 @@ impl Gh {
                 program = cwd.join(&program).to_string_lossy().into_owned();
             }
         }
+        // and so is a wrapper named as an argument (`sh ./gh-wrapper`):
+        // one that is a file from here is that file wherever gh runs
+        for arg in &mut words {
+            if arg.starts_with("./") || arg.starts_with("../") {
+                if let Ok(real) = Path::new(arg.as_str()).canonicalize() {
+                    *arg = real.to_string_lossy().into_owned();
+                }
+            }
+        }
         Ok(Gh {
             program,
             args: words,

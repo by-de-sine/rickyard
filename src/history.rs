@@ -42,23 +42,26 @@ pub fn sessions(paths: &Paths, task: &Task) -> Option<PathBuf> {
 /// The folder's name is the agent's own encoding of the working directory,
 /// and that encoding is not one-to-one: `a-b/c` and `a/b-c` are the same
 /// name. A folder two tasks write to is not the reaped one's to take.
-pub fn shared_with(paths: &Paths, task: &Task, sessions: &Path) -> Option<String> {
-    let agent = crate::agent::resolve(&paths.user.agent).ok()?;
-    for project in crate::layout::projects(&paths.root).ok()? {
+///
+/// An error when the worktrees could not all be listed: the caller leaves
+/// the folder, since "could not look" is not "nobody else".
+pub fn shared_with(paths: &Paths, task: &Task, sessions: &Path) -> Result<Option<String>> {
+    let agent = crate::agent::resolve(&paths.user.agent)?;
+    for project in crate::layout::projects(&paths.root)? {
         let mut others: Vec<Task> = project
             .task(crate::layout::INTEGRATION_DIR)
             .into_iter()
             .collect();
-        others.extend(project.tasks().unwrap_or_default());
+        others.extend(project.tasks()?);
         for other in others {
             if other.dir != task.dir
                 && crate::agent::sessions_dir(&agent, &other.dir).as_deref() == Some(sessions)
             {
-                return Some(other.label());
+                return Ok(Some(other.label()));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Called once the task's worktree is gone, with the folder found before

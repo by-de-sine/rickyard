@@ -419,23 +419,6 @@ fn identity(runtime: &Runtime, id: &str, home: Option<&str>) -> Option<Identity>
     })
 }
 
-/// The `HOME` the carry list itself gives the session, if it gives one: a
-/// `~/…` destination is under the home the session will have, not the one
-/// the container started with.
-fn carried_home(paths: &Paths) -> Option<String> {
-    paths.user.carry.iter().find_map(|(name, e)| {
-        if let Some(home) = e.env.get("HOME") {
-            return Some(home.clone());
-        }
-        match kind(name, e) {
-            Ok(Kind::Env(var, dest)) if dest == "HOME" && e.run.is_none() => {
-                std::env::var(var).ok()
-            }
-            _ => None,
-        }
-    })
-}
-
 /// `run`: the host command whose output is carried. `None` when it says no.
 fn filter(task: &Task, cmd: &str, source: Option<&Path>) -> Option<Vec<u8>> {
     let mut c = Command::new("sh");
@@ -519,12 +502,15 @@ pub fn enter(
     }
     let dir = crate::agent::carry_dir(paths);
     let platform = runtime.platform(id);
-    // the caller's HOME is the one the session gets when it names one
-    let carried_home = carried_home(paths);
-    let home = home.or(carried_home.as_deref());
     let mut who: Option<Option<Identity>> = None;
-    for (name, e) in &paths.user.carry {
-        let carried = match kind(name, e) {
+    // Variables first, files after: a `~/…` destination is under the HOME
+    // the session will have, and the list itself may be what sets it. The
+    // caller's HOME, when it names one, is the one the session gets.
+    let entries = || paths.user.carry.iter().map(|(n, e)| (n, e, kind(n, e)));
+    let variables = entries().filter(|(_, _, k)| matches!(k, Ok(Kind::Env(..))));
+    let rest = entries().filter(|(_, _, k)| !matches!(k, Ok(Kind::Env(..))));
+    for (name, e, kind) in variables.chain(rest) {
+        let carried = match kind {
             Err(err) => Err(err),
             // mounted by the override at `up`; nothing to do on entry
             Ok(Kind::Mount(host, _)) => Ok(host.exists()),
@@ -546,7 +532,15 @@ pub fn enter(
             }
             Ok(Kind::Tool(source, dest)) => tool(&dir, name, &source, &dest, platform.as_ref()),
             Ok(Kind::File(source, dest)) => {
-                let who = who.get_or_insert_with(|| identity(runtime, id, home));
+                let who = who.get_or_insert_with(|| {
+                    let carried = session
+                        .env
+                        .iter()
+                        .rev()
+                        .find(|(k, _)| k == "HOME")
+                        .map(|(_, v)| v.as_str());
+                    identity(runtime, id, home.or(carried))
+                });
                 match who {
                     None => Err(anyhow::anyhow!(
                         "could not ask the container who the session runs as"
@@ -651,7 +645,14 @@ fn file(
                 return Ok(false);
             }
         },
-        None => std::fs::read(source).with_context(|| format!("reading {}", source.display()))?,
+        None => match std::fs::read(source) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                // unreadable now: what an earlier entry wrote must not stand in for it
+                remove_from(runtime, id, &dest);
+                return Err(err).with_context(|| format!("reading {}", source.display()));
+            }
+        },
     };
     #[cfg(unix)]
     let mode = {
