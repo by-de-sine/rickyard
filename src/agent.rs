@@ -38,6 +38,10 @@ pub struct AgentConfig {
     pub carry: Option<bool>,
     /// How to install the agent inside the container when it cannot be carried.
     pub install: Option<String>,
+    /// Where the agent keeps one working directory's sessions; `{cwd}` is
+    /// that directory with everything but letters and digits as `-`. Lets a
+    /// task have its own folder, and `reap` keep it for a while.
+    pub sessions: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -73,6 +77,7 @@ pub struct Agent {
     pub env: BTreeMap<String, String>,
     pub carry: bool,
     pub install: Option<String>,
+    pub sessions: Option<String>,
 }
 
 /// Claude keeps its state in `~/.claude` and its account in `~/.claude.json`,
@@ -105,6 +110,7 @@ fn claude_preset_for(dir: &Path) -> Agent {
         env,
         carry: true,
         install: Some("curl -fsSL https://claude.ai/install.sh | bash".to_string()),
+        sessions: Some(format!("{}/projects/{{cwd}}", dir.display())),
     }
 }
 
@@ -132,6 +138,8 @@ pub fn resolve(config: &AgentConfig) -> Result<Agent> {
             env: BTreeMap::new(),
             carry: true,
             install: Some("npm install -g @openai/codex".to_string()),
+            // codex files sessions by date, not by directory
+            sessions: None,
         }),
         Some(other) => bail!("[agent] preset = {other:?}; one of claude, codex"),
     };
@@ -159,7 +167,26 @@ pub fn resolve(config: &AgentConfig) -> Result<Agent> {
             .install
             .clone()
             .or_else(|| preset.as_ref().and_then(|p| p.install.clone())),
+        sessions: config
+            .sessions
+            .clone()
+            .or_else(|| preset.as_ref().and_then(|p| p.sessions.clone())),
     })
+}
+
+/// The agent's session folder for work done in `cwd`. A template without
+/// `{cwd}` would be one folder for every task, which is not a task's.
+pub fn sessions_dir(agent: &Agent, cwd: &Path) -> Option<PathBuf> {
+    let template = agent.sessions.as_deref()?;
+    if !template.contains("{cwd}") {
+        return None;
+    }
+    let dashed: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Some(expand_tilde(&template.replace("{cwd}", &dashed)))
 }
 
 /// A mount as `host:container[:ro]`, host and container the same path.
@@ -303,6 +330,14 @@ pub fn carry(paths: &Paths, agent: &Agent, runtime: &Runtime, container: &str) -
                     .map(|i| format!("; to update it inside, run `{i}`"))
                     .unwrap_or_default()
             ));
+            // a copy an older offshoot left at the top of the carry
+            // directory is on this container's PATH, and cannot run here
+            if let Some(name) = binary.file_name().and_then(|n| n.to_str()) {
+                let dir = carry_dir(paths);
+                if let Ok(_lock) = crate::carry::lock(&dir) {
+                    crate::carry::retire_native(&dir, name);
+                }
+            }
             return Ok(Carried::Skipped);
         }
         None => {
@@ -311,67 +346,31 @@ pub fn carry(paths: &Paths, agent: &Agent, runtime: &Runtime, container: &str) -
         }
     }
     let dir = carry_dir(paths);
-    let _lock = lock_carry(&dir)?;
+    let _lock = crate::carry::lock(&dir)?;
     let name = binary
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| agent.command.clone());
-    let dest = dir.join(&name);
-    let stamp_path = dir.join(format!("{name}.version"));
     let want = stamp(&binary);
-    let have = std::fs::read_to_string(&stamp_path).unwrap_or_default();
-    if dest.is_file() && have.trim() == want {
-        return Ok(Carried::Ready);
+    // under this platform's directory: a container of another platform
+    // mounts the same carry directory and must not find this copy on PATH
+    crate::carry::retire(&dir, &name);
+    if crate::carry::install_file(&crate::carry::native_dir(&dir), &name, &binary, &want)? {
+        ui::step(format!(
+            "carrying the host's {name} ({want}) into the container"
+        ));
     }
-    ui::step(format!(
-        "carrying the host's {name} ({want}) into the container"
-    ));
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    std::fs::copy(&binary, &tmp).with_context(|| format!("copying {}", binary.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
-    }
-    // rename onto the name: a running copy keeps its old inode
-    std::fs::rename(&tmp, &dest)?;
-    std::fs::write(&stamp_path, format!("{want}\n"))?;
     Ok(Carried::Ready)
-}
-
-/// One writer at a time, so a binary and its version stamp stay a pair.
-fn lock_carry(dir: &Path) -> Result<std::fs::File> {
-    std::fs::create_dir_all(dir)?;
-    let lock = std::fs::File::create(dir.join(".lock"))?;
-    lock.lock().context("locking the carry directory")?;
-    Ok(lock)
 }
 
 /// Also carry this very binary, so `offshoot copy` works from inside.
 pub fn carry_self(paths: &Paths) -> Result<()> {
     let exe = std::env::current_exe()?;
     let dir = carry_dir(paths);
-    let _lock = lock_carry(&dir)?;
-    let dest = dir.join(crate::ui::BIN);
-    let stamp_path = dir.join(format!("{}.version", crate::ui::BIN));
+    let _lock = crate::carry::lock(&dir)?;
     let want = format!("{}-{}", env!("CARGO_PKG_VERSION"), stamp(&exe));
-    if dest.is_file()
-        && std::fs::read_to_string(&stamp_path)
-            .unwrap_or_default()
-            .trim()
-            == want
-    {
-        return Ok(());
-    }
-    let tmp = dir.join(format!(".{}.{}.tmp", crate::ui::BIN, std::process::id()));
-    std::fs::copy(&exe, &tmp)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
-    }
-    std::fs::rename(&tmp, &dest)?;
-    std::fs::write(&stamp_path, format!("{want}\n"))?;
+    crate::carry::retire(&dir, crate::ui::BIN);
+    crate::carry::install_file(&crate::carry::native_dir(&dir), crate::ui::BIN, &exe, &want)?;
     Ok(())
 }
 

@@ -357,6 +357,11 @@ fn down_stops_a_launch_in_progress() {
         .assert()
         .success()
         .stderr(contains("already coming up"));
+    // the worker has to have reached its compose up, or there is no child
+    // yet for `down` to be shown to have stopped
+    wait_for("the worker's compose up to start", || {
+        f.runtime.join("alpha-t1.up.pid").is_file()
+    });
     let pid: i32 = f
         .read(&t.join("log/stack-up.run"))
         .trim()

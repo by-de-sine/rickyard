@@ -74,6 +74,8 @@ pub struct Row {
     pub preview: Option<Preview>,
     /// Days since the last commit on the branch.
     pub quiet_days: Option<u64>,
+    /// Days since the worktree was added.
+    pub age_days: Option<u64>,
     /// From the user's `annotate` command, when configured.
     pub annotation: Option<String>,
     /// A multiplexer plugin would fill this; nothing does in v1.
@@ -110,10 +112,17 @@ pub struct Options {
     pub fetch: bool,
     /// Run `[ls] annotate`; only a listing shows the note.
     pub annotate: bool,
+    /// Days before a task with no commits is finished; `None` reads
+    /// `[reap] empty_after` (default 0: at once).
+    pub empty_after: Option<u64>,
 }
 
 pub fn scan(paths: &Paths, projects: &[Project], opts: &Options) -> Result<Vec<Row>> {
     let stacks = paths.stacks_dir();
+    let empty_after = opts
+        .empty_after
+        .or(paths.user.reap.empty_after)
+        .unwrap_or(0);
     let mut rows = Vec::new();
     for project in projects {
         let bare = project.bare();
@@ -139,7 +148,7 @@ pub fn scan(paths: &Paths, projects: &[Project], opts: &Options) -> Result<Vec<R
                 d
             }
         });
-        let forge = forge::select(&paths.user.forge, &project.main_dir())?;
+        let forge = forge::select(&paths.user, &project.main_dir())?;
         let (prs, forge_ok) = match forge.prs(&project.main_dir()) {
             Ok(prs) => (prs, forge.name() != "none"),
             Err(e) => {
@@ -155,11 +164,14 @@ pub fn scan(paths: &Paths, projects: &[Project], opts: &Options) -> Result<Vec<R
             let mut row = row(
                 paths,
                 &task,
-                base.as_deref(),
-                has_origin,
-                &prs,
-                forge_ok,
-                &stacks,
+                &Scan {
+                    base: base.as_deref(),
+                    has_origin,
+                    prs: &prs,
+                    forge_ok,
+                    stacks: &stacks,
+                    empty_after,
+                },
             )?;
             if stale {
                 row.flags.retain(|f| f != "reclaim");
@@ -173,15 +185,25 @@ pub fn scan(paths: &Paths, projects: &[Project], opts: &Options) -> Result<Vec<R
     Ok(rows)
 }
 
-fn row(
-    paths: &Paths,
-    task: &Task,
-    base: Option<&str>,
+/// What every row of one project is judged against.
+struct Scan<'a> {
+    base: Option<&'a str>,
     has_origin: bool,
-    prs: &[forge::Pr],
+    prs: &'a [forge::Pr],
     forge_ok: bool,
-    stacks: &std::path::Path,
-) -> Result<Row> {
+    stacks: &'a std::path::Path,
+    empty_after: u64,
+}
+
+fn row(paths: &Paths, task: &Task, scan: &Scan) -> Result<Row> {
+    let Scan {
+        base,
+        has_origin,
+        prs,
+        forge_ok,
+        stacks,
+        empty_after,
+    } = *scan;
     let bare = task.project.bare();
     let branch = git::head_branch(&task.dir);
     let head = git::probe(&task.dir, &["rev-parse", "HEAD"]).unwrap_or_default();
@@ -229,7 +251,15 @@ fn row(
     });
 
     let mut flags = Vec::new();
-    let reclaimable = matches!(state, State::Merged | State::Abandoned | State::Empty);
+    let age_days = age_days(&task.dir);
+    // an empty task started a minute ago is not finished; one whose age
+    // cannot be read is not old
+    let reclaimable = match state {
+        State::Merged | State::Abandoned => true,
+        State::Empty => empty_after == 0 || age_days.is_some_and(|d| d >= empty_after),
+        _ => false,
+    };
+    let asleep = crate::cmd::sleep::asleep(paths, task);
     if reclaimable && !dirty && !unpushed {
         flags.push("reclaim".to_string());
     }
@@ -239,7 +269,10 @@ fn row(
     if dirty {
         flags.push("dirty".to_string());
     }
-    if let Some(p) = &preview {
+    if asleep {
+        // stopped by `sleep`, not broken: `up` (or `sh`, or `agent`) wakes it
+        flags.push("asleep".to_string());
+    } else if let Some(p) = &preview {
         if !p.up {
             flags.push("preview-down".to_string());
         }
@@ -280,10 +313,21 @@ fn row(
         flags,
         preview,
         quiet_days,
+        age_days,
         annotation: None,
         agent: None,
         shelved: Shelved::of(paths, &task.project.name, &task.slug),
     })
+}
+
+/// Days since the worktree was added: the age of its `.git` file, which
+/// `git worktree add` writes once.
+fn age_days(worktree: &std::path::Path) -> Option<u64> {
+    let made = std::fs::metadata(worktree.join(".git"))
+        .and_then(|m| m.modified())
+        .ok()?;
+    let age = std::time::SystemTime::now().duration_since(made).ok()?;
+    Some(age.as_secs() / 86_400)
 }
 
 /// The lifecycle word, first rule that fits. With no PR, a branch whose

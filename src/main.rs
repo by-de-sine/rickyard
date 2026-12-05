@@ -1,10 +1,12 @@
 mod agent;
+mod carry;
 mod cli;
 mod cmd;
 mod config;
 mod envfile;
 mod forge;
 mod git;
+mod history;
 mod http;
 mod launch;
 mod layout;

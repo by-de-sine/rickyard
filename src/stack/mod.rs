@@ -294,6 +294,9 @@ impl Prepared {
     /// Worker side: the whole `up`.
     pub fn up(&self, paths: &Paths) -> Result<()> {
         self.check_hosts(paths)?;
+        // a typo in the carry list is named before a stack comes up around
+        // it; taking one down never asks, so a stack can always be stopped
+        crate::carry::validate(paths)?;
         // The task's state directory is the mark of a stack that was brought
         // up and not destroyed, whether or not it publishes a preview; `reap`
         // reads it to know there is something to take down.
@@ -328,12 +331,27 @@ impl Prepared {
         if self.manifest.stack.driver == Driver::Compose {
             compose::after_publish(self, paths, &allocated, &env)?;
         }
+        // awake once it is up, and not before: a wake that failed is still
+        // asleep, so the next `sh` tries again
+        crate::cmd::sleep::clear(paths, &self.task.project.name, &self.task.slug);
         ui::step(format!("{} is up at {}", self.task.label(), self.url));
         Ok(())
     }
 
     /// Foreground: the whole `down`.
     pub fn down(&self, paths: &Paths, destroy: bool) -> Result<()> {
+        // taken down by hand is not asleep: nothing should wake it unasked
+        crate::cmd::sleep::clear(paths, &self.task.project.name, &self.task.slug);
+        self.take_down(paths, destroy)
+    }
+
+    /// `sleep`'s stop: the stack goes down and its asleep marker, written
+    /// before this is called, stays.
+    pub fn down_asleep(&self, paths: &Paths) -> Result<()> {
+        self.take_down(paths, false)
+    }
+
+    fn take_down(&self, paths: &Paths, destroy: bool) -> Result<()> {
         if let Some(pid) = crate::launch::in_progress(&self.task.dir) {
             ui::step(format!("stopping the launch in progress (pid {pid})"));
             crate::launch::stop(pid)?;

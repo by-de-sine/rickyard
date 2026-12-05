@@ -129,10 +129,17 @@ fn agent_enters_the_container_and_carries_the_host_binary_in() {
     );
     assert!(stdout.contains("env=yes"), "{stdout}");
     assert!(
-        stdout.contains("path=/opt/offshoot/carry:"),
+        stdout.contains(&format!(
+            "path=/opt/offshoot/carry/{}:/opt/offshoot/carry:",
+            host_platform().replace(' ', "-")
+        )),
         "the carried copy comes first: {stdout}"
     );
-    let carry = f.state.join("carry");
+    // a native binary is kept under its platform's directory
+    let carry = f
+        .state
+        .join("carry")
+        .join(host_platform().replace(' ', "-"));
     assert!(carry.join("fake-agent").is_file());
     assert_eq!(f.read(&carry.join("fake-agent.version")).trim(), "1.2.3");
     assert!(

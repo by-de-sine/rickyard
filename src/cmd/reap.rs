@@ -13,7 +13,12 @@
 //! scanned at and is clean, and its shelf marker is as it was. Stack down
 //! with volumes first, or nothing. `git worktree remove` refuses dirty on
 //! its own. The branch is deleted only when merged or empty and kept when
-//! closed-not-merged. The route record goes.
+//! closed-not-merged. The route record goes. The agent's sessions for the
+//! task are moved into the state directory and kept `[reap] history_days`
+//! (see `history.rs`).
+//!
+//! A task with no commits is finished at once, unless `--empty-after DAYS`
+//! (or `[reap] empty_after`) says how long one may sit before it is.
 
 use anyhow::{bail, Context, Result};
 use std::io::{BufRead, IsTerminal, Write};
@@ -50,6 +55,7 @@ pub fn run(paths: &Paths, args: ReapArgs) -> Result<()> {
     let options = lifecycle::Options {
         fetch: true,
         annotate: false,
+        empty_after: args.empty_after,
     };
     let rows = lifecycle::scan(paths, &projects, &options)?;
     let mode = if args.destroy {
@@ -314,11 +320,30 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
         // teardown takes a while, and a detached checkout is clean too
         unmoved(&task.dir, row).context("its stack is down, and the worktree is kept")?;
     }
+    // found now, while there is still a worktree to name it by
+    let sessions = crate::history::sessions(paths, &task);
+    let shared = sessions
+        .as_ref()
+        .map(|s| crate::history::shared_with(paths, &task, s));
     git::run(
         &project.bare(),
         &["worktree", "remove", &task.dir.to_string_lossy()],
     )?;
     ui::note(format!("worktree {} removed", task.dir.display()));
+    match (sessions, shared) {
+        (Some(sessions), Some(Ok(Some(other)))) => ui::note(format!(
+            "agent sessions left where they are, {}: {other} keeps its sessions in the \
+             same folder",
+            sessions.display()
+        )),
+        (Some(sessions), Some(Err(e))) => ui::note(format!(
+            "agent sessions left where they are, {}: could not tell whether another task \
+             shares the folder ({e:#})",
+            sessions.display()
+        )),
+        (Some(sessions), _) => crate::history::keep(paths, &row.project, &row.task, &sessions),
+        (None, _) => {}
+    }
     if let Some(branch) = &row.branch {
         match row.state {
             State::Merged | State::Empty => {
@@ -358,7 +383,7 @@ fn unmoved(dir: &std::path::Path, row: &Row) -> Result<()> {
 
 /// Delete `branch` only while it still points at `head` and no worktree has
 /// it checked out.
-fn delete_branch(project: &Project, branch: &str, head: &str) -> Result<()> {
+pub fn delete_branch(project: &Project, branch: &str, head: &str) -> Result<()> {
     let bare = project.bare();
     let full = format!("refs/heads/{branch}");
     let held = git::run(&bare, &["worktree", "list", "--porcelain"])?;

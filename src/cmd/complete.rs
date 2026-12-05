@@ -65,7 +65,16 @@ struct Typed {
 }
 
 /// Options that take a value, by name: the next word is theirs.
-const VALUED: &[&str] = &["--branch", "--name", "--owner", "--remote", "--shelf-days"];
+const VALUED: &[&str] = &[
+    "--branch",
+    "--name",
+    "--owner",
+    "--remote",
+    "--shelf-days",
+    "--empty-after",
+    "--idle-hours",
+    "--dir",
+];
 
 fn parse_line(n: usize, words: &[String]) -> Typed {
     let mut t = Typed {
@@ -109,6 +118,7 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
     if let Some(opt) = &t.awaiting {
         return Ok(match opt.as_str() {
             "--branch" => branches(paths, ctx, &t.names)?,
+            "--dir" => vec![FILE.to_string()],
             _ => Vec::new(), // free text
         });
     }
@@ -130,6 +140,7 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
     Ok(match t.verb.as_str() {
         "init" if t.names.is_empty() => vec![FILE.to_string()],
         "copy" if t.names.is_empty() => vec![FILE.to_string()],
+        "share" if t.names.is_empty() => vec![FILE.to_string()],
         // `task` takes its project from where you stand and never from a scan,
         // so the slugs worth offering are this project's, to resume one;
         // anyone else's would be a new task here that happens to share a name
@@ -148,7 +159,7 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
         // `url --all` refuses names, so after it there is nothing to offer
         "url" if t.all => Vec::new(),
         "url" | "up" | "down" | "restart" | "logs" | "test" | "sh" | "agent" | "reap"
-        | "unreap" | "trust" => match t.names.len() {
+        | "unreap" | "trust" | "which" => match t.names.len() {
             0 => first()?,
             1 => second(&t)?,
             _ => Vec::new(),

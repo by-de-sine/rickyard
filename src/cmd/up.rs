@@ -15,6 +15,8 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: UpArgs) -> Result<()> {
     let task = resolve::resolve(ctx, &args.names, "up", ProjectAlone::OneTaskPrompt)?;
     crate::shelf::unshelve(paths, &task)?;
     let prepared = stack::prepare(paths, &task)?;
+    // said here, in the foreground, and not only in the worker's log
+    crate::carry::validate(paths)?;
     let seeds = secrets::resolve(paths, &task.project.name)?;
     secrets::confirm_first(paths, &task.project.name, &seeds)?;
     router::publish(paths)?;
@@ -47,6 +49,25 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: UpArgs) -> Result<()> {
             launch::log_path(&task.dir).display()
         ),
         launch::Outcome::Quit => Ok(()),
+    }
+}
+
+/// Bring a task's stack up and wait for it: what a verb that needs the
+/// stack running does for one that `sleep` stopped.
+pub fn launch_and_wait(paths: &Paths, task: &Task) -> Result<()> {
+    let seeds = secrets::resolve(paths, &task.project.name)?;
+    secrets::confirm_first(paths, &task.project.name, &seeds)?;
+    router::publish(paths)?;
+    if launch::in_progress(&task.dir).is_none() {
+        launch::spawn_worker(task, &["up"])?;
+    }
+    match launch::watch(task)? {
+        launch::Outcome::Done(0) => Ok(()),
+        launch::Outcome::Done(rc) => bail!(
+            "up failed (rc={rc}); the full log is {}",
+            launch::log_path(&task.dir).display()
+        ),
+        launch::Outcome::Quit => bail!("{} is still coming up", task.label()),
     }
 }
 
