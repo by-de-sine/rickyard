@@ -736,9 +736,17 @@ fn a_relative_config_path_still_mounts_at_an_absolute_path() {
         .success();
     let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
     let text = f.read(&f.state.join("tasks/alpha--t1/override.yml"));
-    let target = std::path::absolute(f.tmp.path().join("data")).unwrap();
+    // absolute, either as written or as the working directory reports it
+    // (macOS's /var is /private/var)
+    let data = f.tmp.path().join("data");
+    let targets = [
+        std::path::absolute(&data).unwrap(),
+        data.canonicalize().unwrap(),
+    ];
     assert!(
-        text.contains(&format!(":{}:ro\"", target.display())),
+        targets
+            .iter()
+            .any(|t| text.contains(&format!(":{}:ro\"", t.display()))),
         "{text}\n{err}"
     );
 }
