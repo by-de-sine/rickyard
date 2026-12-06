@@ -23,8 +23,9 @@ pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
         return cli::print_help("agent");
     }
     let (names, rest) = cli::split_names(raw);
-    let agent = agent::resolve(&paths.user.agent)?;
     let task = resolve::resolve(ctx, &names, "agent", ProjectAlone::OneTaskPrompt)?;
+    // the project's own [agent] settings sit on the shared ones
+    let agent = agent::for_project(paths, &task.project.name)?;
     crate::shelf::unshelve(paths, &task)?;
     super::sh::wait_for_launch(&task)?;
     if manifest::path(&task.dir).is_file() {

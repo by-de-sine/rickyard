@@ -302,9 +302,10 @@ yours.
 ### Shared and per-project settings
 
 What is yours comes in two layers. **Shared** is what every project's tasks
-get: the top-level `[secrets]` table. **Per-project** is what one
-project's tasks get, `[projects.<name>.secrets]`, added on top and winning
-where a name is in both. Nothing declared for one project ever enters
+get: the top-level `[secrets]` and `[agent]` tables. **Per-project** is
+what one project's tasks get, `[projects.<name>.secrets]` and
+`[projects.<name>.agent]`, added on top and winning where a name is in
+both. Nothing declared for one project ever enters
 another's task. A knowledge base every project uses is shared; the error
 tracker one client uses is that project's.
 
@@ -336,6 +337,7 @@ token however they like.
 [agent]
 preset = "claude"           # or "codex": fills in command, mounts, env, carry, install
 # command = "claude --model opus"  # or ["claude", "--model", "opus"]
+# args    = ["--verbose"]          # after the command's own, before what you type
 # mounts  = ["~/.claude", "~/.claude.json", "~/.gitconfig:ro"]   # at their host paths; the claude preset
 #                                  # drops ~/.claude.json (a file mount goes stale) and sets
 #                                  # CLAUDE_CONFIG_DIR when ~/.claude/.claude.json exists
@@ -346,7 +348,21 @@ preset = "claude"           # or "codex": fills in command, mounts, env, carry, 
 ```
 
 `command` is a program and its arguments, a list or a string split as a shell
-would, as in compose. What you type after the task follows them.
+would, as in compose. `args` follow them, and what you type after the task
+follows those.
+
+`[projects.<name>.agent]` takes the same keys for one project's tasks, on
+top of `[agent]`. A key it sets replaces the shared one, except that `env`
+is merged (the project's winning where both name a variable) and `mounts`
+and `args` are added to the shared ones. A project's `command` replaces the
+shared command and the shared `args` with it, so a project that must can
+start from nothing:
+
+```toml
+[projects.iag.agent]
+args  = ["--add-dir", "~/notes/iag"]   # after the shared command and args
+env   = { TRACKER_PROJECT = "iag" }
+```
 
 `agent` runs the command in the task's app container when the project runs
 a compose stack, on the host otherwise, and says which. Its config and
@@ -616,6 +632,8 @@ admin   = "localhost:2020"        # offshoot's Caddy, never one you share
 [projects.iag]
 # compose = ["iag.box.yml"]       # your own compose files, merged last: what is true of this machine
                                   # (memory ceilings, credential mounts), not of the project
+# [projects.iag.secrets]          # iag's own secrets, on top of [secrets]
+# [projects.iag.agent]            # iag's own agent settings, on top of [agent]: see "The agent"
 
 [reap]
 # veto = "my-ledger holds $DEV_PROJECT $DEV_SLUG"       # non-zero keeps the row; also gets $DEV_LIFECYCLE

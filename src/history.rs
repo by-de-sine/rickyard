@@ -33,7 +33,7 @@ fn days(paths: &Paths) -> u64 {
 /// The task's session folder on the host, if the agent keeps one per
 /// working directory and this task has one.
 pub fn sessions(paths: &Paths, task: &Task) -> Option<PathBuf> {
-    let agent = crate::agent::resolve(&paths.user.agent).ok()?;
+    let agent = crate::agent::for_project(paths, &task.project.name).ok()?;
     let dir = crate::agent::sessions_dir(&agent, &task.dir)?;
     dir.is_dir().then_some(dir)
 }
@@ -46,8 +46,12 @@ pub fn sessions(paths: &Paths, task: &Task) -> Option<PathBuf> {
 /// An error when the worktrees could not all be listed: the caller leaves
 /// the folder, since "could not look" is not "nobody else".
 pub fn shared_with(paths: &Paths, task: &Task, sessions: &Path) -> Result<Option<String>> {
-    let agent = crate::agent::resolve(&paths.user.agent)?;
     for project in crate::layout::projects(&paths.root)? {
+        // each project's tasks file their sessions where its own agent says;
+        // a project whose agent is not configured files none
+        let Ok(agent) = crate::agent::for_project(paths, &project.name) else {
+            continue;
+        };
         let mut others: Vec<Task> = project
             .task(crate::layout::INTEGRATION_DIR)
             .into_iter()

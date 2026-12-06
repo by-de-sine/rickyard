@@ -135,7 +135,7 @@ fn newest_edit(worktree: &Path) -> Option<u64> {
 /// When the task was last used, and which signal said so. An error when a
 /// signal that exists could not be read: the caller keeps such a stack.
 fn last_use(paths: &Paths, task: &Task) -> std::io::Result<Option<(u64, &'static str)>> {
-    let agent = match crate::agent::resolve(&paths.user.agent)
+    let agent = match crate::agent::for_project(paths, &task.project.name)
         .ok()
         .and_then(|a| crate::agent::sessions_dir(&a, &task.dir))
     {

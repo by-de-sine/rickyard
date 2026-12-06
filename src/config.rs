@@ -243,6 +243,10 @@ pub struct ProjectConfig {
     /// the config directory work. They are your files, so no trust approval.
     #[serde(default)]
     pub compose: Vec<String>,
+    /// `[projects.<name>.agent]`: the same keys as `[agent]`, on top of it
+    /// for this project's tasks (see `agent::resolve`).
+    #[serde(default)]
+    pub agent: crate::agent::AgentConfig,
 }
 
 pub fn load() -> Result<Paths> {
