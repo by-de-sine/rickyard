@@ -250,7 +250,11 @@ Docker); anything else names `up`. Exec gets `-it` only when there is a
 terminal and `-i` alone otherwise, so `offshoot sh 404 -- make test > out.txt`
 and `offshoot sh 404 -- psql < dump.sql` both work. One exception to "names
 `up`": a stack that `sleep` stopped is woken first, since nobody asked for it
-to be down.
+to be down. Variables reach the session as a bare `-e NAME`, with the value
+in the environment of the `docker` or `podman` client, which fills it in, so
+no value is on a command line the host's process list shows. (A few names
+the client reads for itself, `HOME`, `PATH`, `XDG_*` and the like, go as
+`-e NAME=value`, since setting them would move the client's own config.)
 
 ### Previews
 
@@ -322,10 +326,16 @@ ROLLBAR_TOKEN = "file:rollbar"        # <config>/secrets/rollbar, or an absolute
 ```
 
 Only names listed there are ever read; the ambient environment is never
-scanned. They are seeded into a task's env file once and never overwritten
-(a key the template ships empty, `GH_TOKEN=`, counts as not there yet).
-The first seed into a project prints each name, its source and its layer,
-and asks once; later tasks seed silently. A manifest may say `[needs] env =
+scanned. They reach a task two ways. `up` seeds them into its env file,
+once, and never overwrites them (a key the template ships empty,
+`GH_TOKEN=`, counts as not there yet), for the compose services that
+forward them. `sh` and `agent` read them fresh from their sources and set
+them in the session's environment, in the container or on the host, so a
+project with no stack gets them too and a rotated token reaches the next
+session at once; a source that cannot be read is named and the session
+still starts. The first time a project's secrets go anywhere, by whichever
+verb, each name, its source and its layer is printed and you are asked
+once; after that they go silently. A manifest may say `[needs] env =
 ["GH_TOKEN"]` so the tool can say "this project wants GH_TOKEN and you have
 not provided one", but a declaration reads nothing. A team member brings a
 token however they like.

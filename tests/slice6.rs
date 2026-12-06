@@ -36,7 +36,7 @@ fn a_shared_secret_reaches_every_project_and_a_projects_own_only_that_one() {
             contains("CRM_KEY  from file:crm (shared)")
                 .and(contains("TRACKER  from env:ALPHA_TRACKER (project)"))
                 .and(contains("SHARED_TRACKER").not())
-                .and(contains("needs a yes")),
+                .and(contains("need a yes")),
         );
     f.cmd()
         .env("SHARED_TRACKER", "shared-t")
@@ -263,4 +263,84 @@ fn a_bad_entry_in_any_projects_carry_list_is_named_before_a_stack_comes_up() {
             "[projects.beta.carry.bad] run needs a path for dest",
         ));
     assert!(!f.runtime.join("alpha-t1.app.state").exists());
+}
+
+#[test]
+fn a_session_gets_the_projects_secrets_fresh_and_never_on_a_command_line() {
+    let f = Fixture::new();
+    f.project_with("alpha", &as_refs(&compose_files(28310)));
+    f.init_project("beta");
+    f.trusted_task("alpha", "t1");
+    f.task("beta", "u1");
+    let tracker = f.tmp.path().join("secrets/alpha-tracker");
+    f.write(&tracker, "tracker-v1\n");
+    f.write_config(
+        "[secrets]\nKB_TOKEN = \"env:HOST_KB\"\n\
+         [projects.alpha.secrets]\nTRACKER_TOKEN = \"file:alpha-tracker\"\n",
+    );
+    f.cmd()
+        .env("HOST_KB", "kb-value")
+        .env("DEV_YES", "1")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success();
+    let probe = "echo kb=[$KB_TOKEN] tracker=[$TRACKER_TOKEN]";
+    let out = stdout_of(
+        f.cmd()
+            .env("HOST_KB", "kb-value")
+            .args(["sh", "alpha", "t1", "--", "sh", "-c", probe]),
+    );
+    assert!(out.contains("kb=[kb-value] tracker=[tracker-v1]"), "{out}");
+    let calls = f.calls();
+    assert!(calls.contains("-e TRACKER_TOKEN "), "{calls}");
+    assert!(
+        !calls.contains("tracker-v1") && !calls.contains("kb-value"),
+        "a secret's value was on a command line: {calls}"
+    );
+    // rotated at the source: the next session has the new one at once
+    f.write(&tracker, "tracker-v2\n");
+    let out = stdout_of(
+        f.cmd()
+            .env("HOST_KB", "kb-value")
+            .args(["sh", "alpha", "t1", "--", "sh", "-c", probe]),
+    );
+    assert!(out.contains("tracker=[tracker-v2]"), "{out}");
+    // a source that cannot be read is named, and the session still starts
+    let out = f
+        .cmd()
+        .args(["sh", "alpha", "t1", "--", "sh", "-c", probe])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("not in this session: secret KB_TOKEN ([secrets])"),
+        "{err}"
+    );
+
+    // a project with no stack: a host shell, with the shared layer only, and
+    // the first time for it asks first
+    f.cmd()
+        .env("HOST_KB", "kb-value")
+        .args(["sh", "beta", "u1", "--", "sh", "-c", probe])
+        .assert()
+        .failure()
+        .stderr(contains("KB_TOKEN  from env:HOST_KB (shared)").and(contains("need a yes")));
+    let out = stdout_of(
+        f.cmd()
+            .env("HOST_KB", "kb-value")
+            .env("DEV_YES", "1")
+            .args(["sh", "beta", "u1", "--", "sh", "-c", probe]),
+    );
+    assert!(out.contains("kb=[kb-value] tracker=[]"), "{out}");
+
+    // the agent gets them too, on the host
+    f.native_agent("fake-agent", "1.0.0");
+    f.write_config("[secrets]\nFAKE_ENV = \"env:HOST_KB\"\n[agent]\ncommand = \"fake-agent\"\n");
+    let out = stdout_of(
+        f.cmd()
+            .env("HOST_KB", "kb-value")
+            .args(["agent", "beta", "u1"]),
+    );
+    assert!(out.contains("env=kb-value"), "{out}");
 }

@@ -4,7 +4,8 @@
 //! refusing. `container exists` is true in any state, so the state decides:
 //! `running` proceeds; `created` names the down-and-up cure; anything else
 //! names `up`. `-it` only when there is a terminal; `-i` alone otherwise, so
-//! piping works in both directions.
+//! piping works in both directions. Either way the session gets the
+//! project's secrets, read fresh from their sources.
 
 use anyhow::{anyhow, bail, Result};
 use std::os::unix::process::CommandExt;
@@ -18,7 +19,7 @@ use crate::resolve::{self, Ctx, ProjectAlone};
 use crate::runtime::ExecIo;
 use crate::stack::{self, hooks};
 use crate::ui;
-use crate::{launch, trust};
+use crate::{launch, secrets, trust};
 
 pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
     if cli::wants_help(raw) {
@@ -34,14 +35,16 @@ pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
         }
         let prepared = stack::prepare(paths, &task)?;
         if prepared.manifest.stack.driver == Driver::Compose {
-            return enter_container(paths, &prepared, &rest);
+            let secrets = secrets::for_session(paths, &task.project.name)?;
+            return enter_container(paths, &prepared, &secrets, &rest);
         }
         ui::note(format!(
             "{} runs a script stack (a host process), so this is a host shell",
             task.label()
         ));
     }
-    host_shell(&task, &rest)
+    let secrets = secrets::for_session(paths, &task.project.name)?;
+    host_shell(&task, &secrets, &rest)
 }
 
 /// `agent` and `sh` wait the same way as `up`, and name what was left behind.
@@ -61,7 +64,12 @@ pub fn wait_for_launch(task: &Task) -> Result<()> {
     }
 }
 
-fn enter_container(paths: &Paths, p: &stack::Prepared, rest: &[String]) -> Result<()> {
+fn enter_container(
+    paths: &Paths,
+    p: &stack::Prepared,
+    secrets: &[(String, String)],
+    rest: &[String],
+) -> Result<()> {
     let runtime = p.runtime.as_ref().expect("compose driver has a runtime");
     let task = &p.task;
     let id = super::enter::running_app(paths, p)?;
@@ -82,6 +90,7 @@ fn enter_container(paths: &Paths, p: &stack::Prepared, rest: &[String]) -> Resul
         rest.to_vec()
     };
     let mut env = hooks::task_env(p, &Default::default());
+    env.extend(secrets.iter().cloned());
     env.extend(carried.env);
     // what the user carries in is first on PATH, as it is for the agent
     let argv = if crate::carry::entries(paths, &task.project.name).is_empty() {
@@ -108,7 +117,7 @@ fn enter_container(paths: &Paths, p: &stack::Prepared, rest: &[String]) -> Resul
     Err(anyhow!("running {} exec: {err}", runtime.kind.bin()))
 }
 
-fn host_shell(task: &Task, rest: &[String]) -> Result<()> {
+fn host_shell(task: &Task, secrets: &[(String, String)], rest: &[String]) -> Result<()> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
     let (program, argv): (String, Vec<String>) = match rest.first() {
         None => {
@@ -126,6 +135,7 @@ fn host_shell(task: &Task, rest: &[String]) -> Result<()> {
     let err = Command::new(&program)
         .args(&argv)
         .current_dir(&task.dir)
+        .envs(secrets.iter().map(|(k, v)| (k, v)))
         .env("DEV_PROJECT", &task.project.name)
         .env("DEV_SLUG", &task.slug)
         .env("DEV_WORKTREE", &task.dir)

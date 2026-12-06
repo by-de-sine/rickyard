@@ -115,6 +115,27 @@ pub fn on_path(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// A variable the docker or podman client reads for itself: where it finds
+/// its own config, storage, socket or libraries. Set in the client's
+/// environment for the container's sake, it would move those.
+fn client_reads(name: &str) -> bool {
+    matches!(
+        name,
+        "HOME"
+            | "PATH"
+            | "TMPDIR"
+            | "DOCKER_HOST"
+            | "DOCKER_CONFIG"
+            | "DOCKER_CONTEXT"
+            | "DOCKER_CERT_PATH"
+            | "DOCKER_TLS_VERIFY"
+            | "CONTAINER_HOST"
+            | "CONTAINER_CONNECTION"
+    ) || ["XDG_", "CONTAINERS_", "LD_", "DYLD_"]
+        .iter()
+        .any(|p| name.starts_with(p))
+}
+
 /// How an `exec` is wired to the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecIo {
@@ -221,7 +242,13 @@ impl Runtime {
         Some((os.to_string(), arch.to_string()))
     }
 
-    /// `exec [-it | -i | -d] -w <workdir> [-e k=v…] <id> <argv…>`
+    /// `exec [-it | -i | -d] -w <workdir> [-e NAME…] <id> <argv…>`. A
+    /// variable goes as a bare `-e NAME`, which both runtimes fill in from
+    /// their own client's environment, and its value is set there: never on
+    /// the command line, where the host's process list would show it. The
+    /// few names the runtime client itself reads (see `client_reads`) would
+    /// change how the client runs, so they go as `-e NAME=value`; none is a
+    /// place for a secret.
     pub fn exec(
         &self,
         id: &str,
@@ -249,7 +276,12 @@ impl Runtime {
         }
         c.arg("-w").arg(workdir);
         for (k, v) in env {
-            c.arg("-e").arg(format!("{k}={v}"));
+            if client_reads(k) {
+                c.arg("-e").arg(format!("{k}={v}"));
+            } else {
+                c.arg("-e").arg(k);
+                c.env(k, v);
+            }
         }
         c.arg(id).args(argv);
         c
@@ -289,5 +321,53 @@ impl Runtime {
 
     pub fn healthcheck_run(&self, id: &str) {
         let _ = self.cmd().args(["healthcheck", "run", id]).output();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_is_never_on_the_exec_command_line() {
+        let rt = Runtime {
+            kind: Kind::Podman,
+            host: None,
+        };
+        let env = vec![
+            ("TOKEN".to_string(), "s3cret".to_string()),
+            ("HOME".to_string(), "/home/me".to_string()),
+        ];
+        let c = rt.exec("id", ExecIo::Batch, "/app", &env, &["true".to_string()]);
+        let args: Vec<String> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "exec",
+                "-w",
+                "/app",
+                "-e",
+                "TOKEN",
+                "-e",
+                "HOME=/home/me",
+                "id",
+                "true"
+            ]
+        );
+        let set: Vec<(String, String)> = c
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert!(set.contains(&("TOKEN".to_string(), "s3cret".to_string())));
+        // the client's own HOME is left alone
+        assert!(!set.iter().any(|(k, _)| k == "HOME"));
     }
 }

@@ -681,7 +681,7 @@ fn secrets_come_from_the_users_config_and_seed_once() {
         .args(["up", "alpha", "t1"])
         .assert()
         .failure()
-        .stderr(contains("GH_TOKEN  from env:FIXTURE_TOKEN").and(contains("needs a yes")));
+        .stderr(contains("GH_TOKEN  from env:FIXTURE_TOKEN").and(contains("need a yes")));
     assert!(!t.join(".env").exists());
     f.cmd()
         .env("FIXTURE_TOKEN", "tok-1")
@@ -712,7 +712,7 @@ fn secrets_come_from_the_users_config_and_seed_once() {
         .args(["up", "alpha", "t2"])
         .assert()
         .success()
-        .stderr(contains("needs a yes").not());
+        .stderr(contains("need a yes").not());
     assert!(f
         .read(&f.root.join("alpha/t2/.env"))
         .contains("GH_TOKEN=tok-2\n"));

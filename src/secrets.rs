@@ -5,7 +5,8 @@
 //! Only names listed there are ever read; the ambient environment is never
 //! scanned. The manifest may declare what it needs so the tool can say what
 //! is missing, but a declaration reads nothing. Seeded once into a task's
-//! env file, never overwritten.
+//! env file, never overwritten; and read fresh from their sources into
+//! every `sh` and `agent` session's environment (`for_session`).
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
@@ -106,8 +107,27 @@ pub fn resolve(paths: &Paths, project: &str) -> Result<Vec<Seed>> {
         .collect()
 }
 
-/// The first seed into a project's first task prints each name and its
-/// source and asks once; later tasks seed silently. Records the yes in state.
+/// What a `sh` or `agent` session gets: every secret the project's tasks
+/// get, read from its source now, so a rotated token reaches the next
+/// session at once. The first time for a project it asks the same yes as
+/// the first seed, whichever verb gets there first. A source that cannot be
+/// read is named and left out, and the session still starts.
+pub fn for_session(paths: &Paths, project: &str) -> Result<Vec<(String, String)>> {
+    let declared = declared(paths, project);
+    confirm_first(paths, project, &declared)?;
+    let mut out = Vec::new();
+    for secret in declared {
+        match secret.read(paths, project) {
+            Ok(value) => out.push((secret.name, value)),
+            Err(err) => ui::note(format!("not in this session: {err:#}")),
+        }
+    }
+    Ok(out)
+}
+
+/// The first time a project's secrets are given to one of its tasks, by
+/// `up` or a session, each name and its source is printed and the user asked
+/// once; after that they are given silently. Records the yes in state.
 pub fn confirm_first(paths: &Paths, project: &str, secrets: &[Secret]) -> Result<()> {
     if secrets.is_empty() {
         return Ok(());
@@ -117,7 +137,8 @@ pub fn confirm_first(paths: &Paths, project: &str, secrets: &[Secret]) -> Result
         return Ok(());
     }
     ui::step(format!(
-        "first stack for {project}; these secrets will be seeded into its tasks' env files:"
+        "first time for {project}; these secrets will be given to its tasks \
+         (seeded into their env files, and set in their sh and agent sessions):"
     ));
     for s in secrets {
         ui::note(format!("{}  from {}", s.name, s.origin()));
@@ -129,16 +150,16 @@ pub fn confirm_first(paths: &Paths, project: &str, secrets: &[Secret]) -> Result
         let stdin = std::io::stdin();
         if !stdin.is_terminal() {
             bail!(
-                "seeding needs a yes the first time; rerun with DEV_YES=1, or in a terminal \
-                 ({edit} to change what is seeded)"
+                "secrets need a yes the first time; rerun with DEV_YES=1, or in a terminal \
+                 ({edit} to change what is given)"
             );
         }
-        eprint!("Seed them? [Y/n] ");
+        eprint!("Give them? [Y/n] ");
         std::io::stderr().flush()?;
         let mut line = String::new();
         stdin.lock().read_line(&mut line)?;
         if !matches!(line.trim(), "" | "y" | "Y" | "yes") {
-            bail!("not seeding; {edit} and rerun `{BIN} up`");
+            bail!("not giving them; {edit} and rerun `{BIN} up`, `sh` or `agent`");
         }
     }
     std::fs::create_dir_all(marker.parent().unwrap())?;
