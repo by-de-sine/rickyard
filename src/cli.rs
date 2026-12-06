@@ -55,6 +55,8 @@ pub enum Verb {
     Unreap(NamesArgs),
     /// Record a project's .dev/ directory as trusted to execute
     Trust(TrustArgs),
+    /// Set, list or remove your secrets without editing config; never shows a value
+    Secret(SecretArgs),
     /// Stop stacks nobody has used for a while; nothing is deleted, and `up` brings one back
     Sleep(SleepArgs),
     /// Sweep for what `reap` does not take: stray files, orphans, leftovers
@@ -245,6 +247,38 @@ pub struct TrustArgs {
 }
 
 #[derive(Args)]
+pub struct SecretArgs {
+    #[command(subcommand)]
+    pub action: SecretAction,
+}
+
+#[derive(Subcommand)]
+pub enum SecretAction {
+    /// Store a secret's value, read from stdin or a prompt that does not echo
+    Set(SecretNameArgs),
+    /// Each secret a project's tasks get: layer, source, and how each task holds it
+    Ls(SecretLsArgs),
+    /// Remove a stored secret (env files keep what was seeded)
+    Rm(SecretNameArgs),
+}
+
+#[derive(Args)]
+pub struct SecretNameArgs {
+    /// For every project's tasks, not one project's
+    #[arg(long)]
+    pub shared: bool,
+    /// `[<project>] <NAME>`; the project is the one you stand in when omitted
+    #[arg(value_name = "NAME", num_args = 1..=2, required = true)]
+    pub names: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct SecretLsArgs {
+    /// The project (default: the one you stand in; outside one, the shared layer)
+    pub project: Option<String>,
+}
+
+#[derive(Args)]
 pub struct CompleteArgs {
     /// One of: verbs, projects, tasks, names, line
     #[arg(value_name = "WHAT", required_unless_present = "shell")]
@@ -299,6 +333,7 @@ pub fn run() -> Result<()> {
         Verb::Reap(args) => cmd::reap::run(&paths, args),
         Verb::Unreap(args) => cmd::unreap::run(&paths, &ctx, args),
         Verb::Trust(args) => cmd::trust::run(&paths, &ctx, args),
+        Verb::Secret(args) => cmd::secret::run(&paths, &ctx, args),
         Verb::Sleep(args) => cmd::sleep::run(&paths, args),
         Verb::Doctor(args) => cmd::doctor::run(&paths, args),
         Verb::Which(args) => cmd::which::run(&ctx, args),
@@ -318,10 +353,15 @@ pub fn verbs() -> Vec<String> {
         .collect()
 }
 
-/// The long flags a verb takes, from the one definition, for `complete line`.
-pub fn flags(verb: &str) -> Vec<String> {
+/// The long flags a verb takes, or one of its actions (`secret set`), from
+/// the one definition, for `complete line`.
+pub fn flags(verb: &str, action: Option<&str>) -> Vec<String> {
     let cmd = Cli::command();
     cmd.find_subcommand(verb)
+        .and_then(|c| match action {
+            Some(a) if c.has_subcommands() => c.find_subcommand(a).cloned(),
+            _ => Some(c.clone()),
+        })
         .map(|c| {
             c.get_arguments()
                 .filter_map(|a| a.get_long())

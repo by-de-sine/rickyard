@@ -68,6 +68,7 @@ requests.
 | `reap [--list] [--yes] [--expired\|--destroy] [--empty-after days] [<project>] [<task>]` | put finished tasks away: stop the stack and shelve; nothing is deleted unless `--expired` or `--destroy` says so |
 | `unreap [<project>] [<task>]` | take a shelved task back |
 | `trust [<project>] [<task>] [--check]` | approve a worktree's `.dev/` and compose files to execute |
+| `secret set [--shared \| <project>] <NAME>` / `secret ls [<project>]` / `secret rm [--shared \| <project>] <NAME>` | store a secret without editing config (the value from stdin, or a prompt that does not echo), list what a project's tasks get and how each task holds it, remove a stored one; never prints a value |
 | `sleep [--apply] [--json] [--idlest] [--idle-hours h]` | stop the stacks nobody has used for a while; nothing is deleted, and `up`, `sh` or `agent` brings one back |
 | `doctor [--fix [--yes]] [--no-fetch]` | sweep for what `reap` does not take: stale work, stray files, orphaned routes and stacks, dangling images and volumes, merged branches; then your own checks |
 | `which [<project>] [<task>]` | print `<project> <slug>` for the task the names (or the directory you stand in) mean, for scripts |
@@ -325,8 +326,25 @@ GH_TOKEN = "env:MY_GH_TOKEN"
 ROLLBAR_TOKEN = "file:rollbar"        # <config>/secrets/rollbar, or an absolute path
 ```
 
-Only names listed there are ever read; the ambient environment is never
-scanned. A secret reaches a task two ways.
+Or, with no config line, `offshoot secret set iag GH_TOKEN` (`--shared`
+for every project's) reads the value from stdin, or from a prompt that does
+not echo, never from an argument, and stores it as
+`<config>/secrets/iag/GH_TOKEN` (`_shared/` for the shared layer), `0600`
+in `0700` directories. A file there named like a variable (capitals,
+digits, underscores) is a secret of that layer as if a line said
+`GH_TOKEN = "file:iag/GH_TOKEN"`; a file of any other name is left for a
+config line to point at. Within a layer a config line wins over a stored
+value of the same name, and `set` says so. With no project named, `set`
+and `rm` mean the one you stand in. `secret ls [<project>]` lists each
+secret a project's tasks get, its layer and source, and per task whether
+its env file holds it as `seeded`, `stale` (the source changed; the next
+`up` updates it), `hand-edited` or `not seeded`. `secret rm` removes a
+stored value; env files keep what was seeded, since offshoot never removes
+a key from one.
+
+Only names in your config or in offshoot's own secrets directory are ever
+read; the ambient environment is never scanned. A secret reaches a task two
+ways.
 
 `up` seeds it into the task's env file, for the compose services that
 forward it (a key the template ships empty, `GH_TOKEN=`, counts as not

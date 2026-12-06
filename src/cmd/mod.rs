@@ -9,6 +9,7 @@ pub mod logs;
 pub mod ls;
 pub mod reap;
 pub mod restart;
+pub mod secret;
 pub mod sh;
 pub mod share;
 pub mod sleep;

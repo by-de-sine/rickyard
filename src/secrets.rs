@@ -2,8 +2,15 @@
 //! manifest's, in two layers of user config: `[secrets]` for every
 //! project's tasks, and `[projects.<name>.secrets]` for one project's, on
 //! top and winning by name. A source is `env:MY_TOKEN` or `file:github`.
-//! Only names listed there are ever read; the ambient environment is never
-//! scanned. The manifest may declare what it needs so the tool can say what
+//!
+//! `secret set` stores a value without a config line, in
+//! `<config>/secrets/<project>/<NAME>` (`_shared` for the shared layer; no
+//! project name starts with `_`). A file there whose name reads as a
+//! variable (capitals, digits, underscores) is a secret of that layer, as
+//! if `NAME = "file:<project>/NAME"` were written; within a layer a config
+//! line for the same name wins. So only names in the user's config or in
+//! offshoot's own secrets directory are ever read; the ambient environment
+//! is never scanned. The manifest may declare what it needs so the tool can say what
 //! is missing, but a declaration reads nothing.
 //!
 //! A secret reaches a task two ways. `up` seeds it into the task's env file
@@ -79,25 +86,81 @@ impl Secret {
     }
 }
 
+/// The stored secrets' directory for a layer: `_shared`, or the project's.
+pub fn store_dir(paths: &Paths, project: Option<&str>) -> PathBuf {
+    paths
+        .config_dir
+        .join("secrets")
+        .join(project.unwrap_or(SHARED_STORE))
+}
+
+const SHARED_STORE: &str = "_shared";
+
+/// A name `secret set` takes and a stored file is read as: what a shell
+/// would take as a variable, in capitals, so a source file of another name
+/// kept beside them for a config line is never mistaken for one.
+pub fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// The names `secret set` stored for a layer (`None`: the shared one).
+pub fn stored_names(paths: &Paths, project: Option<&str>) -> Vec<String> {
+    stored(paths, project).into_keys().collect()
+}
+
+/// The secrets stored for a layer, name -> source, as config would say them.
+fn stored(paths: &Paths, project: Option<&str>) -> BTreeMap<String, String> {
+    let layer = project.unwrap_or(SHARED_STORE);
+    let Ok(rd) = std::fs::read_dir(store_dir(paths, project)) else {
+        return BTreeMap::new();
+    };
+    rd.flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| valid_name(name))
+        .map(|name| {
+            let source = format!("file:{layer}/{name}");
+            (name, source)
+        })
+        .collect()
+}
+
+/// One layer's secrets: what is stored for it, then its config table, whose
+/// line for a name wins over a stored value of the same name.
+fn layer(paths: &Paths, project: Option<&str>) -> Vec<Secret> {
+    let (layer, table) = match project {
+        None => (Layer::Shared, paths.user.secrets.clone()),
+        Some(p) => (Layer::Project, paths.project_config(p).secrets),
+    };
+    let mut out = stored(paths, project);
+    out.extend(table);
+    out.into_iter()
+        .map(|(name, source)| Secret {
+            name,
+            source,
+            layer,
+        })
+        .collect()
+}
+
+/// What every project's tasks get, by name.
+pub fn shared(paths: &Paths) -> Vec<Secret> {
+    layer(paths, None)
+}
+
 /// Every secret a project's tasks get: the shared layer, then the project's
 /// own, which replaces a name the two share. By name, in order.
 pub fn declared(paths: &Paths, project: &str) -> Vec<Secret> {
     let mut out: BTreeMap<String, Secret> = BTreeMap::new();
-    let layers = [
-        (Layer::Shared, paths.user.secrets.clone()),
-        (Layer::Project, paths.project_config(project).secrets),
-    ];
-    for (layer, table) in layers {
-        for (name, source) in table {
-            out.insert(
-                name.clone(),
-                Secret {
-                    name,
-                    source,
-                    layer,
-                },
-            );
-        }
+    for secret in layer(paths, None)
+        .into_iter()
+        .chain(layer(paths, Some(project)))
+    {
+        out.insert(secret.name.clone(), secret);
     }
     out.into_values().collect()
 }
@@ -126,6 +189,17 @@ pub enum Held {
     Stale,
     /// Something offshoot did not write: kept, whatever the source says.
     HandEdited,
+}
+
+impl Held {
+    pub fn word(self) -> &'static str {
+        match self {
+            Held::Absent => "not seeded",
+            Held::Current => "seeded",
+            Held::Stale => "stale",
+            Held::HandEdited => "hand-edited",
+        }
+    }
 }
 
 /// What offshoot knows of one key it seeded into one task's env file.
@@ -177,6 +251,31 @@ fn judge(current: Option<&str>, mark: Option<&Mark>, source: &str) -> Held {
         Held::Stale
     } else {
         Held::HandEdited
+    }
+}
+
+/// One task's env file and its record, read once, to say where each of a
+/// project's secrets stands in it.
+pub struct TaskSeeds {
+    present: BTreeMap<String, String>,
+    record: BTreeMap<String, Mark>,
+}
+
+impl TaskSeeds {
+    pub fn read(paths: &Paths, project: &str, slug: &str, env_path: &Path) -> TaskSeeds {
+        TaskSeeds {
+            present: envfile::read(env_path),
+            record: read_record(&record_path(paths, project, slug)),
+        }
+    }
+
+    /// Where `name` stands, given its source's `value` now.
+    pub fn held(&self, name: &str, value: &str) -> Held {
+        judge(
+            self.present.get(name).map(String::as_str),
+            self.record.get(name),
+            value,
+        )
     }
 }
 
@@ -392,5 +491,37 @@ mod tests {
             Held::HandEdited
         );
         assert_eq!(judge(Some("old"), None, "new"), Held::HandEdited);
+    }
+
+    #[test]
+    fn a_stored_value_is_a_secret_and_a_config_line_beside_it_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = paths(&[("CRM", "file:crm")], &[("TRACKER", "file:alpha/tracker")]);
+        p.config_dir = dir.path().to_path_buf();
+        let write = |rel: &str| {
+            let path = dir.path().join("secrets").join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "v\n").unwrap();
+        };
+        write("_shared/CRM");
+        write("_shared/KB");
+        write("alpha/KB");
+        // a source file for a config line, not named like a variable
+        write("alpha/tracker");
+        write("beta/BETA_ONLY");
+        let got: Vec<String> = declared(&p, "alpha")
+            .into_iter()
+            .map(|s| format!("{} {}", s.name, s.origin()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                "CRM file:crm (shared)",
+                "KB file:alpha/KB (project)",
+                "TRACKER file:alpha/tracker (project)",
+            ]
+        );
+        assert!(valid_name("GH_TOKEN") && valid_name("_X1"));
+        assert!(!valid_name("tracker") && !valid_name("1X") && !valid_name("A-B"));
     }
 }

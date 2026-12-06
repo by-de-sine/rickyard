@@ -92,6 +92,7 @@ fn a_wanted_name_says_both_places_it_can_be_provided() {
         .stderr(
             contains("this project wants WANTED_TOKEN")
                 .and(contains("[projects.alpha.secrets]"))
+                .and(contains("secret set alpha WANTED_TOKEN"))
                 .and(contains("[secrets] for every project")),
         );
 }
@@ -419,4 +420,199 @@ fn reaping_a_task_for_good_takes_its_seed_record() {
         .success();
     assert!(!f.root.join("alpha/t1").exists());
     assert!(!record.exists());
+}
+
+#[test]
+fn a_secret_set_with_the_verb_needs_no_config_line_and_is_never_shown() {
+    let f = Fixture::new();
+    f.project_with("alpha", &as_refs(&compose_files(28510)));
+    f.project_with("beta", &as_refs(&compose_files(28520)));
+    let t = f.trusted_task("alpha", "t1");
+    f.trusted_task("alpha", "t2");
+    f.trusted_task("beta", "u1");
+    let config = f.tmp.path();
+    // a source file a config line reads is not a secret of its own
+    f.write(&config.join("secrets/alpha/tracker"), "from-a-line\n");
+    f.write_config("[projects.alpha.secrets]\nTRACKER = \"file:alpha/tracker\"\n");
+
+    // the value comes from stdin, never an argument
+    f.cmd()
+        .args(["secret", "set", "alpha", "ALPHA_TOKEN"])
+        .write_stdin("alpha-value\n")
+        .assert()
+        .success()
+        .stderr(contains("stored ALPHA_TOKEN for alpha's tasks"));
+    f.cmd()
+        .args(["secret", "set", "--shared", "KB_TOKEN"])
+        .write_stdin("kb-value")
+        .assert()
+        .success();
+    let stored = config.join("secrets/alpha/ALPHA_TOKEN");
+    assert_eq!(f.read(&stored), "alpha-value\n");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&stored), 0o600);
+        assert_eq!(mode(stored.parent().unwrap()), 0o700);
+        assert_eq!(mode(&config.join("secrets/_shared")), 0o700);
+    }
+    // the project you stand in is the one meant; outside one, say which
+    f.cmd()
+        .current_dir(&t)
+        .args(["secret", "set", "OTHER"])
+        .write_stdin("o\n")
+        .assert()
+        .success()
+        .stderr(contains("stored OTHER for alpha's tasks"));
+    f.cmd()
+        .current_dir(f.tmp.path())
+        .args(["secret", "set", "OTHER"])
+        .write_stdin("o\n")
+        .assert()
+        .failure()
+        .stderr(contains("not in a project"));
+    f.cmd()
+        .args(["secret", "set", "alpha", "lower"])
+        .write_stdin("x\n")
+        .assert()
+        .failure()
+        .stderr(contains("not a secret name"));
+    f.cmd()
+        .args(["secret", "set", "alpha", "EMPTY"])
+        .write_stdin("\n")
+        .assert()
+        .failure()
+        .stderr(contains("nothing stored"));
+
+    // stored secrets reach the env file and the session like configured ones
+    f.cmd()
+        .env("DEV_YES", "1")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(
+            contains("seeded ALPHA_TOKEN from file:alpha/ALPHA_TOKEN (project)")
+                .and(contains(
+                    "seeded KB_TOKEN from file:_shared/KB_TOKEN (shared)",
+                ))
+                .and(contains("seeded tracker").not()),
+        );
+    let out = stdout_of(f.cmd().args([
+        "sh",
+        "alpha",
+        "t1",
+        "--",
+        "sh",
+        "-c",
+        "echo a=[$ALPHA_TOKEN] kb=[$KB_TOKEN] t=[$TRACKER]",
+    ]));
+    assert!(
+        out.contains("a=[alpha-value] kb=[kb-value] t=[from-a-line]"),
+        "{out}"
+    );
+    f.cmd()
+        .env("DEV_YES", "1")
+        .args(["up", "beta", "u1"])
+        .assert()
+        .success()
+        .stderr(contains("ALPHA_TOKEN").not());
+
+    // ls: names, layers, sources and how each task holds them; no value
+    f.cmd()
+        .args(["secret", "set", "alpha", "ALPHA_TOKEN"])
+        .write_stdin("rotated\n")
+        .assert()
+        .success();
+    let out = stdout_of(f.cmd().args(["secret", "ls", "alpha"]));
+    let row = |name: &str| {
+        out.lines()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_else(|| panic!("no {name} row: {out}"))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(row("NAME"), "NAME LAYER SOURCE t1 t2");
+    assert_eq!(
+        row("ALPHA_TOKEN"),
+        "ALPHA_TOKEN project file:alpha/ALPHA_TOKEN stale not seeded"
+    );
+    assert_eq!(
+        row("KB_TOKEN"),
+        "KB_TOKEN shared file:_shared/KB_TOKEN seeded not seeded"
+    );
+    assert_eq!(
+        row("TRACKER"),
+        "TRACKER project file:alpha/tracker seeded not seeded"
+    );
+    for value in ["alpha-value", "rotated", "kb-value", "from-a-line"] {
+        assert!(!out.contains(value), "{out}");
+    }
+    let edited = f
+        .read(&t.join(".env"))
+        .replace("KB_TOKEN=kb-value", "KB_TOKEN=mine");
+    f.write(&t.join(".env"), &edited);
+    let out = stdout_of(f.cmd().current_dir(&t).args(["secret", "ls"]));
+    assert!(out.contains("hand-edited"), "{out}");
+    let out = stdout_of(f.cmd().current_dir(f.tmp.path()).args(["secret", "ls"]));
+    assert!(
+        out.contains("KB_TOKEN") && !out.contains("ALPHA_TOKEN"),
+        "{out}"
+    );
+
+    // within a layer a config line wins, and setting says so
+    f.cmd()
+        .args(["secret", "set", "alpha", "TRACKER"])
+        .write_stdin("stored\n")
+        .assert()
+        .success()
+        .stderr(contains(
+            "[projects.alpha.secrets] TRACKER = \"file:alpha/tracker\" in your config wins",
+        ));
+
+    // rm takes what is stored, and nothing else
+    f.cmd()
+        .args(["secret", "rm", "alpha", "ALPHA_TOKEN"])
+        .assert()
+        .success()
+        .stderr(contains("removed ALPHA_TOKEN for alpha's tasks"));
+    assert!(!stored.exists());
+    f.cmd()
+        .args(["secret", "rm", "alpha", "ALPHA_TOKEN"])
+        .assert()
+        .failure()
+        .stderr(contains("no stored secret ALPHA_TOKEN"));
+    f.cmd()
+        .args(["secret", "rm", "--shared", "KB_TOKEN"])
+        .assert()
+        .success();
+    let out = stdout_of(f.cmd().args(["secret", "ls", "alpha"]));
+    assert!(
+        !out.contains("ALPHA_TOKEN") && !out.contains("KB_TOKEN"),
+        "{out}"
+    );
+}
+
+#[test]
+fn completion_knows_the_secret_verb() {
+    let f = Fixture::new();
+    f.init_project("alpha");
+    f.cmd()
+        .args(["secret", "set", "alpha", "STORED"])
+        .write_stdin("x\n")
+        .assert()
+        .success();
+    let words = |line: &[&str]| -> Vec<String> {
+        let mut args = vec!["complete", "line"];
+        args.extend_from_slice(line);
+        stdout_of(f.cmd().args(&args))
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    assert!(words(&["1", ""]).contains(&"secret".to_string()));
+    assert_eq!(words(&["2", "secret", ""]), ["set", "ls", "rm"]);
+    assert_eq!(words(&["3", "secret", "rm", ""]), ["alpha"]);
+    assert_eq!(words(&["4", "secret", "rm", "alpha", ""]), ["STORED"]);
+    assert_eq!(words(&["3", "secret", "set", "--"]), ["--shared"]);
 }

@@ -265,9 +265,10 @@ impl Prepared {
             if present.get(need).is_none_or(|v| v.is_empty()) {
                 ui::note(format!(
                     "this project wants {need} and you have not provided one \
-                     ({need} = \"env:…\" or \"file:…\" under [projects.{}.secrets] in your \
-                     config, or under [secrets] for every project)",
-                    self.task.project.name
+                     (`{BIN} secret set {p} {need}`, or {need} = \"env:…\" or \"file:…\" under \
+                     [projects.{p}.secrets] in your config; --shared or [secrets] for every \
+                     project)",
+                    p = self.task.project.name
                 ));
             }
         }
