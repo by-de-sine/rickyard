@@ -255,12 +255,16 @@ impl Prepared {
         if !seeds.is_empty() {
             let entries: Vec<(String, String)> = seeds
                 .iter()
-                .map(|s| (s.name.clone(), s.value.clone()))
+                .map(|s| (s.secret.name.clone(), s.value.clone()))
                 .collect();
             let written = envfile::upsert(&env_path, &entries, true)?;
             for s in &seeds {
-                if written.contains(&s.name) {
-                    ui::step(format!("seeded {} from {}", s.name, s.source));
+                if written.contains(&s.secret.name) {
+                    ui::step(format!(
+                        "seeded {} from {}",
+                        s.secret.name,
+                        s.secret.origin()
+                    ));
                 }
             }
         }
@@ -269,7 +273,8 @@ impl Prepared {
             if present.get(need).is_none_or(|v| v.is_empty()) {
                 ui::note(format!(
                     "this project wants {need} and you have not provided one \
-                     ([projects.{}.secrets] {need} = \"env:…\" or \"file:…\" in your config)",
+                     ({need} = \"env:…\" or \"file:…\" under [projects.{}.secrets] in your \
+                     config, or under [secrets] for every project)",
                     self.task.project.name
                 ));
             }

@@ -299,12 +299,24 @@ should not inherit) goes in a compose file of yours, named in
 files and the generated override, and is not covered by trust, since it is
 yours.
 
+### Shared and per-project settings
+
+What is yours comes in two layers. **Shared** is what every project's tasks
+get: the top-level `[secrets]` table. **Per-project** is what one
+project's tasks get, `[projects.<name>.secrets]`, added on top and winning
+where a name is in both. Nothing declared for one project ever enters
+another's task. A knowledge base every project uses is shared; the error
+tracker one client uses is that project's.
+
 ### Secrets
 
 Secret names and sources are the user's, never the manifest's:
 
 ```toml
-[projects.iag.secrets]
+[secrets]                             # every project's tasks
+NOTES_TOKEN = "env:MY_NOTES_TOKEN"
+
+[projects.iag.secrets]                # iag's tasks only; a name also in [secrets] is replaced
 GH_TOKEN = "env:MY_GH_TOKEN"
 ROLLBAR_TOKEN = "file:rollbar"        # <config>/secrets/rollbar, or an absolute path
 ```
@@ -312,11 +324,11 @@ ROLLBAR_TOKEN = "file:rollbar"        # <config>/secrets/rollbar, or an absolute
 Only names listed there are ever read; the ambient environment is never
 scanned. They are seeded into a task's env file once and never overwritten
 (a key the template ships empty, `GH_TOKEN=`, counts as not there yet).
-The first seed into a project prints each name and its source and asks once;
-later tasks seed silently. A manifest may say `[needs] env = ["GH_TOKEN"]`
-so the tool can say "this project wants GH_TOKEN and you have not provided
-one", but a declaration reads nothing. A team member brings a token however
-they like.
+The first seed into a project prints each name, its source and its layer,
+and asks once; later tasks seed silently. A manifest may say `[needs] env =
+["GH_TOKEN"]` so the tool can say "this project wants GH_TOKEN and you have
+not provided one", but a declaration reads nothing. A team member brings a
+token however they like.
 
 ## The agent
 
@@ -598,6 +610,9 @@ admin   = "localhost:2020"        # offshoot's Caddy, never one you share
 [ls]
 # annotate = "my-ledger note $DEV_PROJECT $DEV_SLUG"   # first stdout line -> a NOTE column
 
+[secrets]                         # every project's tasks: see "Secrets"
+# NOTES_TOKEN = "env:MY_NOTES_TOKEN"
+
 [projects.iag]
 # compose = ["iag.box.yml"]       # your own compose files, merged last: what is true of this machine
                                   # (memory ceilings, credential mounts), not of the project
@@ -683,8 +698,8 @@ liability in a team tool, so they are out, and each leaves a seam:
 - **Reading agent conversations.** Session folders are mounted, dated by
   modification time, and moved on delete. Nothing opens one.
 - **A per-owner token store and credential routing.** Replaced by the explicit
-  `[projects.<name>.secrets]` map in user config, and `[forge] gh` for a
-  wrapper that already does the routing.
+  `[secrets]` and `[projects.<name>.secrets]` maps in user config, and
+  `[forge] gh` for a wrapper that already does the routing.
 - **Per-project middles** (secret key generation, host lists, database
   version pins, service-specific refusals). Exactly what `.dev/hooks/` is
   for, in that project's own repository.
