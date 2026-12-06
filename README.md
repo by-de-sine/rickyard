@@ -229,7 +229,8 @@ rootless podman, `user:` on docker for Linux, nothing on Docker Desktop),
 loopback-only publishing of `[ports]` entries that name a `container` port,
 the `.bare` mount at the same absolute path so a worktree's `.git` file
 resolves inside, the manifest's extra mounts, the agent's mounts, and the
-carry directory. Nothing for the user to write, and nothing that drifts.
+carry directories (the shared one and the project's own). Nothing for the
+user to write, and nothing that drifts.
 
 ### Watching a stack come up
 
@@ -507,19 +508,19 @@ source = "~/.review/iag.json"
 dest   = "~/.review/auth.json"
 ```
 
-An entry is exactly one of three things. `mode = "read-only"` bind-mounts
-the host path read-only at `dest` (default: the same path) in the generated
-override, so it arrives with the next `up`. `mode = "copy"` with a bare
-name is a tool: a file, or a whole directory, copied into the carry
-directory every container already has first on `PATH`, one copy for every
-task, refreshed on entry when the host's has changed and swapped in by
-rename; a native binary for another platform is skipped, as the agent's is.
-A project's own tools go in a directory of that project's, mounted only in
-its containers at `/opt/offshoot/carry-project` and ahead of the shared one
-on `PATH`.
-`mode = "copy"` with a path is a file written into the container on every
-`sh` and `agent`, with the mode it has on the host and owned by the
-session's user, so two tasks can each hold their own answer.
+An entry for a path is exactly one of three things (one whose source is
+`env:NAME` carries that host variable instead). `mode = "read-only"`
+bind-mounts the host path read-only at `dest` (default: the same path) in
+the generated override, so it arrives with the next `up`. `mode = "copy"`
+with a bare name is a tool: a file, or a whole directory, copied into the
+carry directory every container already has first on `PATH`, one copy for
+every task, refreshed on entry when the host's has changed and swapped in
+by rename; a native binary for another platform is skipped, as the agent's
+is. A project's own tools go in a directory of that project's, mounted only
+in its containers at `/opt/offshoot/carry-project` and ahead of the shared
+one on `PATH`. `mode = "copy"` with a path is a file written into the
+container on every `sh` and `agent`, with the mode it has on the host and
+owned by the session's user, so two tasks can each hold their own answer.
 
 `run` is a command run on the host for each task, with `DEV_PROJECT`,
 `DEV_SLUG`, `DEV_WORKTREE` and `DEV_CARRY_SOURCE` set and the worktree as
@@ -695,8 +696,9 @@ There is no sandbox. The approval is the boundary.
 
 ## Configuration
 
-`<config>/offshoot/config.toml` (`~/.config` on Linux, `~/Library/Application
-Support` on macOS):
+`<config>/config.toml`, where `<config>` is `~/.config/offshoot` on Linux and
+`~/Library/Application Support/offshoot` on macOS (`DEV_CONFIG` names the
+file instead; `<config>` is then the directory it is in):
 
 ```toml
 root    = "~/src"                 # where projects live

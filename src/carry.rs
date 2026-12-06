@@ -17,7 +17,8 @@
 //! env    = { REVIEW_NO_UPDATE = "1" }  # set in the session
 //! ```
 //!
-//! Three ways in, and each entry is exactly one of them:
+//! A path goes in one of three ways, and each entry is exactly one of
+//! them (an `env:` source, below, is a variable):
 //!
 //! - `mode = "read-only"`: the host path is bind-mounted read-only at `dest`
 //!   by the generated override, so it is there from the next `up`.

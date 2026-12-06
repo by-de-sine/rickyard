@@ -233,8 +233,8 @@ pub struct ShareConfig {
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct ProjectConfig {
     /// Secret name -> source (`env:NAME` or `file:<name-or-path>`), on top
-    /// of the shared `[secrets]`. Only names listed in config are ever read;
-    /// the environment is never scanned.
+    /// of the shared `[secrets]`. Only names listed in config or stored with
+    /// `secret set` are ever read; the environment is never scanned.
     #[serde(default)]
     pub secrets: BTreeMap<String, String>,
     /// Compose files of yours, merged after the project's own and the
