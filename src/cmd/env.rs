@@ -26,8 +26,10 @@ struct Document {
     env_file: Option<String>,
     secrets: Vec<SecretRow>,
     carry: Vec<CarryRow>,
-    /// Absent when no agent is configured for the project.
+    /// Absent when no agent is configured for the project, or when the one
+    /// configured does not resolve (`agent_error` then says why).
     agent: Option<AgentRow>,
+    agent_error: Option<String>,
     compose: Vec<String>,
 }
 
@@ -69,10 +71,8 @@ struct AgentRow {
 pub fn run(paths: &Paths, ctx: &Ctx, args: EnvArgs) -> Result<()> {
     let task = resolve::resolve(ctx, &args.names, "env", ProjectAlone::OneTaskPrompt)?;
     let project = task.project.name.clone();
-    let env_path = manifest::load(&task.dir)
-        .ok()
-        .flatten()
-        .map(|m| m.env_file(&task.dir));
+    // a manifest that cannot be read is not the same as none
+    let env_path = manifest::load(&task.dir)?.map(|m| m.env_file(&task.dir));
     let held = env_path
         .as_ref()
         .map(|p| TaskSeeds::read(paths, &project, &task.slug, p));
@@ -107,12 +107,10 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: EnvArgs) -> Result<()> {
             }
         })
         .collect();
-    let agent = crate::agent::for_project(paths, &project);
-    if let Err(e) = &agent {
-        if !args.json {
-            ui::note(format!("agent: {e:#}"));
-        }
-    }
+    let (agent, agent_error) = match crate::agent::configured(paths, &project) {
+        Ok(agent) => (agent, None),
+        Err(e) => (None, Some(format!("{e:#}"))),
+    };
     let doc = Document {
         format: 1,
         project: project.clone(),
@@ -120,7 +118,8 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: EnvArgs) -> Result<()> {
         env_file: env_path.map(|p| p.to_string_lossy().into_owned()),
         secrets,
         carry,
-        agent: agent.ok().map(|a| AgentRow {
+        agent_error,
+        agent: agent.map(|a| AgentRow {
             command: a.command,
             args: a.args,
             env: a.env.into_keys().collect(),
@@ -208,9 +207,10 @@ fn print(doc: &Document, label: &str) {
     }
     println!();
     println!("agent");
-    match &doc.agent {
-        None => println!("    none configured"),
-        Some(a) => {
+    match (&doc.agent, &doc.agent_error) {
+        (None, Some(e)) => println!("    does not resolve: {e}"),
+        (None, None) => println!("    none configured"),
+        (Some(a), _) => {
             let list = |v: &[String]| {
                 if v.is_empty() {
                     "-".to_string()

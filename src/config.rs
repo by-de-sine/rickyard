@@ -291,10 +291,13 @@ pub fn load() -> Result<Paths> {
     // `git -C` and hooks run elsewhere, so a relative override is pinned here
     let root = std::path::absolute(&root).context("resolving the project root")?;
     let state = std::path::absolute(&state).context("resolving the state directory")?;
-    let config_dir = config_file
-        .parent()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    // and a relative DEV_CONFIG would leave every path made from its
+    // directory relative, where a container mount target must be absolute
+    let config_dir = match config_file.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let config_dir = std::path::absolute(&config_dir).context("resolving the config directory")?;
     Ok(Paths {
         root,
         state,

@@ -117,21 +117,21 @@ pub fn on_path(bin: &str) -> bool {
 
 /// A variable the docker or podman client reads for itself: where it finds
 /// its own config, storage, socket or libraries. Set in the client's
-/// environment for the container's sake, it would move those.
+/// environment for the container's sake, it would move those, or change
+/// how it talks to its daemon (`DOCKER_API_VERSION`). Every `DOCKER_`,
+/// `CONTAINER_`, `CONTAINERS_` and `PODMAN_` name counts, not a list of the
+/// ones known today.
 fn client_reads(name: &str) -> bool {
-    matches!(
-        name,
-        "HOME"
-            | "PATH"
-            | "TMPDIR"
-            | "DOCKER_HOST"
-            | "DOCKER_CONFIG"
-            | "DOCKER_CONTEXT"
-            | "DOCKER_CERT_PATH"
-            | "DOCKER_TLS_VERIFY"
-            | "CONTAINER_HOST"
-            | "CONTAINER_CONNECTION"
-    ) || ["XDG_", "CONTAINERS_", "LD_", "DYLD_"]
+    matches!(name, "HOME" | "PATH" | "TMPDIR")
+        || [
+            "XDG_",
+            "DOCKER_",
+            "CONTAINER_",
+            "CONTAINERS_",
+            "PODMAN_",
+            "LD_",
+            "DYLD_",
+        ]
         .iter()
         .any(|p| name.starts_with(p))
 }
@@ -337,6 +337,7 @@ mod tests {
         let env = vec![
             ("TOKEN".to_string(), "s3cret".to_string()),
             ("HOME".to_string(), "/home/me".to_string()),
+            ("DOCKER_API_VERSION".to_string(), "1.99".to_string()),
         ];
         let c = rt.exec("id", ExecIo::Batch, "/app", &env, &["true".to_string()]);
         let args: Vec<String> = c
@@ -353,6 +354,8 @@ mod tests {
                 "TOKEN",
                 "-e",
                 "HOME=/home/me",
+                "-e",
+                "DOCKER_API_VERSION=1.99",
                 "id",
                 "true"
             ]
@@ -367,7 +370,9 @@ mod tests {
             })
             .collect();
         assert!(set.contains(&("TOKEN".to_string(), "s3cret".to_string())));
-        // the client's own HOME is left alone
-        assert!(!set.iter().any(|(k, _)| k == "HOME"));
+        // what the client reads for itself is left alone
+        assert!(!set
+            .iter()
+            .any(|(k, _)| k == "HOME" || k == "DOCKER_API_VERSION"));
     }
 }

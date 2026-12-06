@@ -138,11 +138,26 @@ pub fn host_tz() -> Option<String> {
 /// task asks here, so the one that runs, the session folder the override
 /// mounts and the clock `sleep` reads all agree.
 pub fn for_project(paths: &Paths, project: &str) -> Result<Agent> {
-    resolve(
-        &paths.user.agent,
-        project,
-        &paths.project_config(project).agent,
-    )
+    configured(paths, project)?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "no agent configured: set [agent] preset = \"claude\" (or \"codex\"), or \
+             command = \"…\", in your config"
+        )
+    })
+}
+
+/// `for_project`, but `None` when neither layer names an agent: what a
+/// verb that only looks at the agent's traces needs, since "none" is an
+/// answer there and a configuration that does not resolve is not.
+pub fn configured(paths: &Paths, project: &str) -> Result<Option<Agent>> {
+    let shared = &paths.user.agent;
+    let own = paths.project_config(project).agent;
+    if [&shared.preset, &own.preset].iter().all(|p| p.is_none())
+        && [&shared.command, &own.command].iter().all(|c| c.is_none())
+    {
+        return Ok(None);
+    }
+    resolve(shared, project, &own).map(Some)
 }
 
 fn preset(name: Option<&str>, table: &str) -> Result<Option<Agent>> {
@@ -203,9 +218,9 @@ pub fn resolve(shared: &AgentConfig, project: &str, own: &AgentConfig) -> Result
         .unwrap_or_default();
     mounts.extend(own.mounts.iter().flatten().cloned());
     Ok(Agent {
+        mounts: one_per_path(mounts),
         command,
         args,
-        mounts,
         env,
         carry: own
             .carry
@@ -223,6 +238,22 @@ pub fn resolve(shared: &AgentConfig, project: &str, own: &AgentConfig) -> Result
             .or_else(|| shared.sessions.clone())
             .or_else(|| preset.as_ref().and_then(|p| p.sessions.clone())),
     })
+}
+
+/// At most one mount per path: a runtime refuses a service that mounts one
+/// path twice. A later entry replaces an earlier one for the same path, its
+/// `:ro` or not included, so a project's mount wins over a shared one, as
+/// every project key does.
+fn one_per_path(mounts: Vec<String>) -> Vec<String> {
+    let path = |m: &str| expand_tilde(m.strip_suffix(":ro").unwrap_or(m));
+    let mut out: Vec<String> = Vec::new();
+    for m in mounts {
+        match out.iter().position(|o| path(o) == path(&m)) {
+            Some(i) => out[i] = m,
+            None => out.push(m),
+        }
+    }
+    out
 }
 
 /// The agent's session folder for work done in `cwd`. A template without
@@ -473,6 +504,10 @@ mod layer_tests {
         let a = resolve(&shared, "alpha", &own).unwrap();
         assert_eq!(a.command, "codex");
         assert_eq!(a.mounts, ["~/.codex", "~/.gitconfig:ro", "~/.alpha"]);
+        // a project's mount of a path the preset already mounts replaces it
+        let own = config("mounts = [\"~/.gitconfig\"]\n");
+        let a = resolve(&shared, "alpha", &own).unwrap();
+        assert_eq!(a.mounts, ["~/.codex", "~/.gitconfig"]);
         // a project may pick another preset; its table is named when it is wrong
         let err = resolve(&shared, "alpha", &config("preset = \"nope\"\n")).unwrap_err();
         assert!(

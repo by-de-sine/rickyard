@@ -255,9 +255,11 @@ and `offshoot sh 404 -- psql < dump.sql` both work. One exception to "names
 `up`": a stack that `sleep` stopped is woken first, since nobody asked for it
 to be down. Variables reach the session as a bare `-e NAME`, with the value
 in the environment of the `docker` or `podman` client, which fills it in, so
-no value is on a command line the host's process list shows. (A few names
-the client reads for itself, `HOME`, `PATH`, `XDG_*` and the like, go as
-`-e NAME=value`, since setting them would move the client's own config.)
+no value is on a command line the host's process list shows. (Names the
+client reads for itself, `HOME`, `PATH`, `XDG_*`, `DOCKER_*`, `CONTAINER_*`,
+`CONTAINERS_*`, `PODMAN_*` and the like, go as `-e NAME=value`, since setting
+them would move the client's own config or change how it talks to its
+daemon.)
 
 ### Previews
 
@@ -435,7 +437,9 @@ follows those.
 `[projects.<name>.agent]` takes the same keys for one project's tasks, on
 top of `[agent]`. A key it sets replaces the shared one, except that `env`
 is merged (the project's winning where both name a variable) and `mounts`
-and `args` are added to the shared ones. A project's `command` replaces the
+and `args` are added to the shared ones; a project's mount of a path the
+shared list already mounts replaces that one, `:ro` or not, since a runtime
+refuses one path mounted twice. A project's `command` replaces the
 shared command and the shared `args` with it, so a project that must can
 start from nothing:
 
@@ -518,7 +522,8 @@ every task, refreshed on entry when the host's has changed and swapped in
 by rename; a native binary for another platform is skipped, as the agent's
 is. A project's own tools go in a directory of that project's, mounted only
 in its containers at `/opt/offshoot/carry-project` and ahead of the shared
-one on `PATH`. `mode = "copy"` with a path is a file written into the
+one on `PATH`; a tool its list stops naming is cleared from there on the
+next `sh` or `agent`. `mode = "copy"` with a path is a file written into the
 container on every `sh` and `agent`, with the mode it has on the host and
 owned by the session's user, so two tasks can each hold their own answer.
 

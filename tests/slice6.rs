@@ -70,6 +70,7 @@ fn a_shared_secret_reaches_every_project_and_a_projects_own_only_that_one() {
     assert!(!env.contains("a-only") && !env.contains("alpha-t"), "{env}");
     // a shared source that cannot be read says which table it is in
     f.cmd()
+        .env_remove("SHARED_TRACKER")
         .env("ALPHA_TRACKER", "alpha-t")
         .env("ALPHA_ONLY", "a-only")
         .args(["up", "beta", "u1"])
@@ -309,6 +310,7 @@ fn a_session_gets_the_projects_secrets_fresh_and_never_on_a_command_line() {
     // a source that cannot be read is named, and the session still starts
     let out = f
         .cmd()
+        .env_remove("HOST_KB")
         .args(["sh", "alpha", "t1", "--", "sh", "-c", probe])
         .output()
         .unwrap();
@@ -327,10 +329,13 @@ fn a_session_gets_the_projects_secrets_fresh_and_never_on_a_command_line() {
         .assert()
         .failure()
         .stderr(contains("KB_TOKEN  from env:HOST_KB (shared)").and(contains("need a yes")));
+    // a host shell inherits the caller's environment, so a TRACKER_TOKEN of
+    // the developer's own must not be mistaken for alpha's
     let out = stdout_of(
         f.cmd()
             .env("HOST_KB", "kb-value")
             .env("DEV_YES", "1")
+            .env_remove("TRACKER_TOKEN")
             .args(["sh", "beta", "u1", "--", "sh", "-c", probe]),
     );
     assert!(out.contains("kb=[kb-value] tracker=[]"), "{out}");
@@ -614,6 +619,14 @@ fn completion_knows_the_secret_verb() {
     assert_eq!(words(&["2", "secret", ""]), ["set", "ls", "rm"]);
     assert_eq!(words(&["3", "secret", "rm", ""]), ["alpha"]);
     assert_eq!(words(&["4", "secret", "rm", "alpha", ""]), ["STORED"]);
+    f.cmd()
+        .args(["secret", "set", "--shared", "COMMON"])
+        .write_stdin("y\n")
+        .assert()
+        .success();
+    // `--shared` stands where the project would, and one NAME is all it takes
+    assert_eq!(words(&["4", "secret", "rm", "--shared", ""]), ["COMMON"]);
+    assert!(words(&["5", "secret", "rm", "--shared", "COMMON", ""]).is_empty());
     assert_eq!(words(&["3", "secret", "set", "--"]), ["--shared"]);
 }
 
@@ -703,4 +716,29 @@ fn env_says_what_enters_a_task_and_from_where_but_never_a_value() {
     assert_eq!(doc["carry"].as_array().unwrap().len(), 1);
     assert_eq!(doc["agent"]["args"], serde_json::json!(["--x"]));
     assert_eq!(doc["compose"], serde_json::json!([]));
+}
+
+#[test]
+fn a_relative_config_path_still_mounts_at_an_absolute_path() {
+    // `up` hands its work to a worker in the worktree, so the path is
+    // pinned before it is handed over, and the mount target is absolute
+    let f = Fixture::new();
+    f.project_with("alpha", &as_refs(&compose_files(28710)));
+    f.trusted_task("alpha", "t1");
+    std::fs::create_dir_all(f.tmp.path().join("data")).unwrap();
+    f.write_config("[carry.data]\nsource = \"data\"\nmode = \"read-only\"\n");
+    let out = f
+        .cmd()
+        .current_dir(f.tmp.path())
+        .env("DEV_CONFIG", "config.toml")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    let text = f.read(&f.state.join("tasks/alpha--t1/override.yml"));
+    let target = std::path::absolute(f.tmp.path().join("data")).unwrap();
+    assert!(
+        text.contains(&format!(":{}:ro\"", target.display())),
+        "{text}\n{err}"
+    );
 }

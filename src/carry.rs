@@ -600,11 +600,12 @@ pub fn enter(
 ) -> Session {
     let mut session = Session::default();
     let list = entries(paths, &task.project.name);
+    let project_dir = project_dir(paths, &task.project.name);
+    sweep(&project_dir, &list);
     if list.is_empty() {
         return session;
     }
     let shared_dir = crate::agent::carry_dir(paths);
-    let project_dir = project_dir(paths, &task.project.name);
     let platform = runtime.platform(id);
     let mut who: Option<Option<Identity>> = None;
     // Variables first, files after: a `~/…` destination is under the HOME
@@ -618,9 +619,9 @@ pub fn enter(
         .filter(|(_, k)| !matches!(k, Ok(Kind::Env(..))));
     for (listed, kind) in variables.chain(rest) {
         let (name, e) = (listed.name.as_str(), &listed.entry);
-        let dir = match listed.layer {
-            Layer::Shared => &shared_dir,
-            Layer::Project => &project_dir,
+        let (dir, mount) = match listed.layer {
+            Layer::Shared => (&shared_dir, CARRY_MOUNT),
+            Layer::Project => (&project_dir, PROJECT_CARRY_MOUNT),
         };
         let kind = match kind {
             Ok(k) => Ok(k.clone()),
@@ -646,7 +647,9 @@ pub fn enter(
                     None => Ok(false),
                 }
             }
-            Ok(Kind::Tool(source, dest)) => tool(dir, name, &source, &dest, platform.as_ref()),
+            Ok(Kind::Tool(source, dest)) => {
+                tool(dir, mount, name, &source, &dest, platform.as_ref())
+            }
             Ok(Kind::File(source, dest)) => {
                 let who = who.get_or_insert_with(|| {
                     let carried = session
@@ -679,8 +682,53 @@ pub fn enter(
     session
 }
 
+/// Clear from a project's own carry directory every tool its list no
+/// longer names. That directory is the project's alone, so a copy there
+/// that nothing lists was left by an earlier list, and would stay first on
+/// `PATH`. Nothing is cleared while an entry of the project's cannot be
+/// read, since what it would keep is not known.
+fn sweep(dir: &Path, list: &[Listed]) {
+    if !dir.is_dir() {
+        return;
+    }
+    let mut keep = std::collections::BTreeSet::new();
+    for listed in list.iter().filter(|l| l.layer == Layer::Project) {
+        match kind(&listed.table, &listed.entry) {
+            Ok(Kind::Tool(_, dest)) => {
+                keep.insert(dest);
+            }
+            Ok(_) => {}
+            Err(_) => return,
+        }
+    }
+    let Ok(_lock) = lock(dir) else {
+        return;
+    };
+    for d in [dir.to_path_buf(), native_dir(dir)] {
+        let Ok(names) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in names.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            // stamps, locks and stores go with their tool; a platform's
+            // directory is a real directory, a carried one is a link
+            if name.starts_with('.')
+                || name.ends_with(".version")
+                || !(path.is_symlink() || path.is_file())
+                || keep.contains(&name)
+            {
+                continue;
+            }
+            retire(&d, &name);
+            let _ = std::fs::remove_dir_all(d.join(format!(".{name}.d")));
+        }
+    }
+}
+
 fn tool(
     dir: &Path,
+    mount: &str,
     name: &str,
     source: &Path,
     dest: &str,
@@ -731,9 +779,7 @@ fn tool(
         (want, copied)
     };
     if copied {
-        ui::step(format!(
-            "carrying the host's {dest} into {CARRY_MOUNT} ({want})"
-        ));
+        ui::step(format!("carrying the host's {dest} into {mount} ({want})"));
     }
     Ok(true)
 }
@@ -792,6 +838,55 @@ fn file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_tool_its_list_no_longer_names_is_cleared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("carry-projects/alpha");
+        let native = native_dir(&dir);
+        std::fs::create_dir_all(&native).unwrap();
+        for name in ["kept", "kept.version", "gone", "gone.version", ".lock"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        std::fs::write(native.join("old-native"), "x").unwrap();
+        std::fs::create_dir_all(dir.join(".tree.d/v1")).unwrap();
+        std::os::unix::fs::symlink(".tree.d/v1", dir.join("tree")).unwrap();
+        let listed = |name: &str, layer, source: &str| Listed {
+            name: name.to_string(),
+            layer,
+            entry: entry(source, None, Mode::Copy, None),
+            table: format!("x.{name}"),
+        };
+        let list = [
+            listed("kept", Layer::Project, "/host/kept"),
+            // a shared tool's name says nothing about the project's directory
+            listed("gone", Layer::Shared, "/host/gone"),
+        ];
+        sweep(&dir, &list);
+        let left = |d: &Path| -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(d)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        let platform = native.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            left(&dir),
+            [".lock", "kept", "kept.version", platform.as_str()]
+        );
+        assert!(left(&native).is_empty());
+        // an entry that cannot be read leaves everything where it is
+        std::fs::write(dir.join("other"), "x").unwrap();
+        let broken = Listed {
+            entry: entry("env:", None, Mode::Copy, None),
+            ..listed("broken", Layer::Project, "")
+        };
+        sweep(&dir, &[broken]);
+        assert!(dir.join("other").exists() && dir.join("kept").exists());
+    }
 
     fn entry(source: &str, dest: Option<&str>, mode: Mode, run: Option<&str>) -> Entry {
         Entry {
@@ -867,7 +962,7 @@ mod tests {
         // a copy from before native tools had a directory of their own
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("t"), "old").unwrap();
-        assert!(tool(&dir, "t", &elf, "t", Some(&host)).unwrap());
+        assert!(tool(&dir, CARRY_MOUNT, "t", &elf, "t", Some(&host)).unwrap());
         assert!(native_dir(&dir).join("t").is_file());
         assert!(
             !dir.join("t").exists(),
@@ -876,11 +971,11 @@ mod tests {
         // another platform's container: not carried, and nothing of this
         // host's is on the path it is given
         let other = ("linux".to_string(), "mips".to_string());
-        assert!(!tool(&dir, "t", &elf, "t", Some(&other)).unwrap());
+        assert!(!tool(&dir, CARRY_MOUNT, "t", &elf, "t", Some(&other)).unwrap());
         // even when that container is the first to enter after an older
         // offshoot left a native copy at the top
         std::fs::copy(&elf, dir.join("u")).unwrap();
-        assert!(!tool(&dir, "u", &elf, "u", Some(&other)).unwrap());
+        assert!(!tool(&dir, CARRY_MOUNT, "u", &elf, "u", Some(&other)).unwrap());
         assert!(!dir.join("u").exists(), "the flat copy is on that PATH");
         assert_eq!(
             path_prefix(Some(&other)),
@@ -890,7 +985,7 @@ mod tests {
         // a script runs anywhere and stays at the top
         let script = tmp.path().join("s");
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
-        assert!(tool(&dir, "s", &script, "s", Some(&other)).unwrap());
+        assert!(tool(&dir, CARRY_MOUNT, "s", &script, "s", Some(&other)).unwrap());
         assert!(dir.join("s").is_file());
     }
 
