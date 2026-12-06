@@ -80,7 +80,7 @@ fn in_container(
     let path_prefix = match carried {
         // carried only into a container of the host's own platform
         Carried::Ready => format!("{}:", crate::carry::path_prefix(Some(&host))),
-        Carried::Skipped if !paths.user.carry.is_empty() => {
+        Carried::Skipped if !crate::carry::entries(paths, &task.project.name).is_empty() => {
             format!("{}:", crate::carry::path_prefix(list.platform.as_ref()))
         }
         Carried::Skipped => String::new(),

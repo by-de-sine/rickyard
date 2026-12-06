@@ -302,10 +302,9 @@ yours.
 ### Shared and per-project settings
 
 What is yours comes in two layers. **Shared** is what every project's tasks
-get: the top-level `[secrets]` and `[agent]` tables. **Per-project** is
-what one project's tasks get, `[projects.<name>.secrets]` and
-`[projects.<name>.agent]`, added on top and winning where a name is in
-both. Nothing declared for one project ever enters
+get: the top-level `[secrets]`, `[carry.*]` and `[agent]` tables.
+**Per-project** is what one project's tasks get, the same tables under
+`[projects.<name>]`, added on top and winning where a name is in both. Nothing declared for one project ever enters
 another's task. A knowledge base every project uses is shared; the error
 tracker one client uses is that project's.
 
@@ -398,9 +397,11 @@ it runs, and share it.)
 
 ### The carry list
 
-What of yours goes into every task's container, beyond the agent: a review
+What of yours goes into a task's container, beyond the agent: a review
 CLI and its login, a browser CLI, a token. offshoot ships no entries; each
-is a table in your config.
+is a table in your config. `[carry.<name>]` goes into every project's
+tasks; `[projects.<project>.carry.<name>]`, the same shape, into one
+project's, and replaces a shared entry of the same name there.
 
 ```toml
 [carry.review]
@@ -419,6 +420,10 @@ mode   = "read-only"             # bind-mounted read-only (default mode: "copy")
 
 [carry.token]
 source = "env:MY_TOKEN"          # a host variable, as the variable `dest` (default: same name)
+
+[projects.iag.carry.review-login]  # iag's tasks get this login instead of the shared one
+source = "~/.review/iag.json"
+dest   = "~/.review/auth.json"
 ```
 
 An entry is exactly one of three things. `mode = "read-only"` bind-mounts
@@ -428,6 +433,9 @@ name is a tool: a file, or a whole directory, copied into the carry
 directory every container already has first on `PATH`, one copy for every
 task, refreshed on entry when the host's has changed and swapped in by
 rename; a native binary for another platform is skipped, as the agent's is.
+A project's own tools go in a directory of that project's, mounted only in
+its containers at `/opt/offshoot/carry-project` and ahead of the shared one
+on `PATH`.
 `mode = "copy"` with a path is a file written into the container on every
 `sh` and `agent`, with the mode it has on the host and owned by the
 session's user, so two tasks can each hold their own answer.
@@ -440,7 +448,8 @@ means "not for this task", which also removes what an earlier entry left.
 A carried file travels on stdin, never on a command line. Carrying never
 fails a session: an entry that cannot be carried is named in one line and
 the shell or the agent still starts. Nothing in the list is a secret store:
-a path or a variable name in your config, never a value.
+a path or a variable name in your config, never a value. A relative
+`source` is relative to the config directory, as a `file:` secret is.
 
 ## Lifecycle and reclaim
 
@@ -634,6 +643,7 @@ admin   = "localhost:2020"        # offshoot's Caddy, never one you share
                                   # (memory ceilings, credential mounts), not of the project
 # [projects.iag.secrets]          # iag's own secrets, on top of [secrets]
 # [projects.iag.agent]            # iag's own agent settings, on top of [agent]: see "The agent"
+# [projects.iag.carry.<name>]     # iag's own carry entries, on top of [carry.*]
 
 [reap]
 # veto = "my-ledger holds $DEV_PROJECT $DEV_SLUG"       # non-zero keeps the row; also gets $DEV_LIFECYCLE
@@ -656,7 +666,7 @@ admin   = "localhost:2020"        # offshoot's Caddy, never one you share
 # provider = "auto"
 # gh = "with-my-token gh"
 
-# [carry.<name>]                                       # what of yours goes into every container: see "The carry list"
+# [carry.<name>]                                       # what of yours goes into every project's containers: see "The carry list"
 ```
 
 Environment overrides, inherited from the original tool name and all, which
@@ -711,8 +721,8 @@ liability in a team tool, so they are out, and each leaves a seam:
   machine's.
 - **Health checks of the machine** (power, monitoring, its other services).
   `[doctor] checks` runs yours and reports them; it ships none.
-- **A list of tools and logins to put in every container.** `[carry]` is the
-  mechanism; the entries are yours.
+- **A list of tools and logins to put in every container.** `[carry]` and
+  `[projects.<name>.carry]` are the mechanism; the entries are yours.
 - **Reading agent conversations.** Session folders are mounted, dated by
   modification time, and moved on delete. Nothing opens one.
 - **A per-owner token store and credential routing.** Replaced by the explicit

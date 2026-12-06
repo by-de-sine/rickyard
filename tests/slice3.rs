@@ -130,10 +130,11 @@ fn agent_enters_the_container_and_carries_the_host_binary_in() {
     assert!(stdout.contains("env=yes"), "{stdout}");
     assert!(
         stdout.contains(&format!(
-            "path=/opt/offshoot/carry/{}:/opt/offshoot/carry:",
-            host_platform().replace(' ', "-")
+            "path=/opt/offshoot/carry-project/{p}:/opt/offshoot/carry-project:\
+             /opt/offshoot/carry/{p}:/opt/offshoot/carry:",
+            p = host_platform().replace(' ', "-")
         )),
-        "the carried copy comes first: {stdout}"
+        "the carried copies come first, the project's own ahead: {stdout}"
     );
     // a native binary is kept under its platform's directory
     let carry = f

@@ -169,3 +169,98 @@ fn a_projects_own_session_folder_is_the_one_its_tasks_mount() {
     );
     assert!(folder.join(&dashed).is_dir());
 }
+
+#[test]
+fn a_projects_carry_entries_reach_only_its_tasks_and_replace_shared_ones_by_name() {
+    let f = Fixture::new();
+    f.project_with("alpha", &as_refs(&compose_files(28210)));
+    f.project_with("beta", &as_refs(&compose_files(28220)));
+    f.trusted_task("alpha", "t1");
+    f.trusted_task("beta", "u1");
+    // a relative source is relative to the config directory
+    f.write(&f.tmp.path().join("tools/kb"), "#!/bin/sh\necho kb\n");
+    f.write(
+        &f.tmp.path().join("tools/tracker"),
+        "#!/bin/sh\necho tracker\n",
+    );
+    f.write(
+        &f.tmp.path().join("alpha-login.json"),
+        "{\"who\":\"alpha\"}\n",
+    );
+    f.write(
+        &f.tmp.path().join("shared-login.json"),
+        "{\"who\":\"anyone\"}\n",
+    );
+    f.write_config(
+        "[carry.kb]\nsource = \"tools/kb\"\n\
+         [carry.login]\nsource = \"shared-login.json\"\ndest = \"~/.tracker/auth.json\"\n\
+         [carry.mode]\nsource = \"env:SHARED_MODE\"\ndest = \"TRACKER_MODE\"\n\
+         [projects.alpha.carry.tracker]\nsource = \"tools/tracker\"\n\
+         [projects.alpha.carry.login]\nsource = \"alpha-login.json\"\ndest = \"~/.tracker/auth.json\"\n\
+         [projects.alpha.carry.mode]\nsource = \"env:ALPHA_MODE\"\ndest = \"TRACKER_MODE\"\n",
+    );
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    f.cmd().args(["up", "beta", "u1"]).assert().success();
+    // only alpha's containers mount alpha's own tools
+    let ours = f.read(&f.state.join("tasks/alpha--t1/override.yml"));
+    let theirs = f.read(&f.state.join("tasks/beta--u1/override.yml"));
+    let alpha_dir = f.state.join("carry-projects/alpha");
+    assert!(
+        ours.contains(&format!(
+            "{}:/opt/offshoot/carry-project:ro",
+            alpha_dir.display()
+        )),
+        "{ours}"
+    );
+    assert!(!theirs.contains("carry-projects/alpha"), "{theirs}");
+
+    let probe = "echo path=$PATH; echo mode=$TRACKER_MODE";
+    let out = stdout_of(
+        f.cmd()
+            .env("SHARED_MODE", "shared")
+            .env("ALPHA_MODE", "alpha")
+            .args(["sh", "alpha", "t1", "--", "sh", "-c", probe]),
+    );
+    assert!(out.contains("path=/opt/offshoot/carry-project"), "{out}");
+    assert!(out.contains("mode=alpha"), "{out}");
+    let login = f.home.join(".tracker/auth.json");
+    assert_eq!(f.read(&login), "{\"who\":\"alpha\"}\n");
+    assert_eq!(
+        f.read(&alpha_dir.join("tracker")),
+        "#!/bin/sh\necho tracker\n"
+    );
+    assert_eq!(
+        f.read(&f.state.join("carry/kb")),
+        "#!/bin/sh\necho kb\n",
+        "a shared tool goes where every project looks"
+    );
+    assert!(
+        !f.state.join("carry/tracker").exists(),
+        "alpha's tool is in every project's carry directory"
+    );
+
+    let out = stdout_of(
+        f.cmd()
+            .env("SHARED_MODE", "shared")
+            .env("ALPHA_MODE", "alpha")
+            .args(["sh", "beta", "u1", "--", "sh", "-c", probe]),
+    );
+    assert!(out.contains("mode=shared"), "{out}");
+    assert_eq!(f.read(&login), "{\"who\":\"anyone\"}\n");
+}
+
+#[test]
+fn a_bad_entry_in_any_projects_carry_list_is_named_before_a_stack_comes_up() {
+    let f = Fixture::new();
+    f.project_with("alpha", &as_refs(&compose_files(28230)));
+    f.trusted_task("alpha", "t1");
+    f.write_config("[projects.beta.carry.bad]\nsource = \"/opt/tool\"\nrun = \"filter\"\n");
+    f.cmd()
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains(
+            "[projects.beta.carry.bad] run needs a path for dest",
+        ));
+    assert!(!f.runtime.join("alpha-t1.app.state").exists());
+}

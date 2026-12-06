@@ -83,14 +83,18 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
         }
     }
     // the user's carry list: what is mounted rather than copied
-    volumes.extend(crate::carry::mounts(paths)?);
-    let carry = crate::agent::carry_dir(paths);
-    std::fs::create_dir_all(&carry)?;
-    volumes.push(format!(
-        "{}:{}:ro",
-        carry.display(),
-        crate::agent::CARRY_MOUNT
-    ));
+    volumes.extend(crate::carry::mounts(paths, &p.task.project.name)?);
+    // the carry directory every project shares, and this project's own
+    for (dir, inside) in [
+        (crate::agent::carry_dir(paths), crate::agent::CARRY_MOUNT),
+        (
+            crate::carry::project_dir(paths, &p.task.project.name),
+            crate::carry::PROJECT_CARRY_MOUNT,
+        ),
+    ] {
+        std::fs::create_dir_all(&dir)?;
+        volumes.push(format!("{}:{inside}:ro", dir.display()));
+    }
     app_lines.push("    volumes:".to_string());
     for v in &volumes {
         // a JSON string is a YAML one; `$$` is compose's literal dollar

@@ -247,6 +247,10 @@ pub struct ProjectConfig {
     /// for this project's tasks (see `agent::resolve`).
     #[serde(default)]
     pub agent: crate::agent::AgentConfig,
+    /// `[projects.<name>.carry.<entry>]`: the same shape as `[carry.<entry>]`,
+    /// for this project's tasks only, replacing a shared entry of the same name.
+    #[serde(default)]
+    pub carry: BTreeMap<String, crate::carry::Entry>,
 }
 
 pub fn load() -> Result<Paths> {

@@ -84,7 +84,7 @@ fn enter_container(paths: &Paths, p: &stack::Prepared, rest: &[String]) -> Resul
     let mut env = hooks::task_env(p, &Default::default());
     env.extend(carried.env);
     // what the user carries in is first on PATH, as it is for the agent
-    let argv = if paths.user.carry.is_empty() {
+    let argv = if crate::carry::entries(paths, &task.project.name).is_empty() {
         argv
     } else {
         let mut v = vec![
