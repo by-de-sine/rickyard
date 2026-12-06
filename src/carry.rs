@@ -873,10 +873,10 @@ mod tests {
             v
         };
         let platform = native.file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(
-            left(&dir),
-            [".lock", "kept", "kept.version", platform.as_str()]
-        );
+        // sorted, as `left` is: `darwin-…` and `linux-…` fall either side of `kept`
+        let mut want = vec![".lock", "kept", "kept.version", platform.as_str()];
+        want.sort();
+        assert_eq!(left(&dir), want);
         assert!(left(&native).is_empty());
         // an entry that cannot be read leaves everything where it is
         std::fs::write(dir.join("other"), "x").unwrap();
