@@ -303,7 +303,9 @@ machine (resource ceilings, credential mounts, anything another contributor
 should not inherit) goes in a compose file of yours, named in
 `[projects.<name>] compose` in your config. It is merged after the project's
 files and the generated override, and is not covered by trust, since it is
-yours.
+yours. The same goes for what you bring to a project's tasks: your secrets,
+the tools and logins you carry in, how your agent runs there. Those live in
+your config, by project (next section), never in the project's repository.
 
 ### Shared and per-project settings
 
@@ -316,6 +318,43 @@ base every project uses is shared; the error tracker one client uses is
 that project's. `offshoot env [<project>] [<task>]` says, for one task,
 what enters it from each layer and from where, without a value (`--json`
 for a script: `format: 1`, fields only ever added, like `ls --json`).
+
+**An example, with Claude Code as the agent.** Your notes server is one
+every project's sessions should have, so it is registered with the agent
+itself (`claude mcp add --scope user …`) and offshoot has nothing to do with
+it. One client's issue tracker is for that project's sessions alone: its
+server is described in a file of yours, its token is a secret of that
+project's, and that project's agent is told to load the file.
+
+```toml
+[projects.iag.secrets]
+TRACKER_TOKEN = "file:iag/TRACKER_TOKEN"    # or: offshoot secret set iag TRACKER_TOKEN
+
+[projects.iag.carry.tracker-mcp]
+source = "~/.config/offshoot/mcp/iag.json"  # yours, not the project's
+dest   = "~/.config/offshoot/mcp/iag.json"  # the same path in the container (the agent's HOME is yours)
+
+[projects.iag.agent]
+args = ["--mcp-config=/home/you/.config/offshoot/mcp/iag.json"]
+```
+
+```json
+{ "mcpServers": { "tracker": {
+    "type": "http", "url": "https://tracker.example.com/mcp",
+    "headers": { "Authorization": "Bearer ${TRACKER_TOKEN}" } } } }
+```
+
+Claude Code expands `${TRACKER_TOKEN}` from the session's environment,
+where `agent` has put iag's secrets; another project's session has neither
+the variable, the file nor the argument. Two details of the argument:
+`--mcp-config` takes several values, so in the form `--mcp-config <file>` a
+prompt typed after it would be read as a second file, while the `=` form
+takes exactly one; and no shell is involved, so `~` is not expanded and the
+path is written whole. A project that must see nothing shared adds
+`--strict-mcp-config`, which loads only the `--mcp-config` servers (as of
+Claude Code 2.1.337 that leaves out the claude.ai connectors too). A server login
+made through OAuth is kept for the whole config directory, not per
+project, so a token in a header, as here, is how to keep one to a project.
 
 ### Secrets
 
