@@ -4,16 +4,23 @@
 //! top and winning by name. A source is `env:MY_TOKEN` or `file:github`.
 //! Only names listed there are ever read; the ambient environment is never
 //! scanned. The manifest may declare what it needs so the tool can say what
-//! is missing, but a declaration reads nothing. Seeded once into a task's
-//! env file, never overwritten; and read fresh from their sources into
-//! every `sh` and `agent` session's environment (`for_session`).
+//! is missing, but a declaration reads nothing.
+//!
+//! A secret reaches a task two ways. `up` seeds it into the task's env file
+//! (`seed`), and on a later `up` brings a rotated source's new value in,
+//! but never overwrites what offshoot did not write: a record per task of a
+//! hash of each value seeded says which values are still its own. And `sh`
+//! and `agent` read it fresh into the session's environment
+//! (`for_session`).
 
 use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::{Layer, Paths};
+use crate::envfile;
 use crate::ui::{self, BIN};
 
 /// A secret as config declares it: no value read yet.
@@ -105,6 +112,144 @@ pub fn resolve(paths: &Paths, project: &str) -> Result<Vec<Seed>> {
             Ok(Seed { secret, value })
         })
         .collect()
+}
+
+/// Where a key in a task's env file stands against its secret's source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Held {
+    /// Not there, or there but empty (a template's placeholder): `up` seeds it.
+    Absent,
+    /// The source's value.
+    Current,
+    /// What offshoot seeded, and the source has moved on: `up` updates it.
+    Stale,
+    /// Something offshoot did not write: kept, whatever the source says.
+    HandEdited,
+}
+
+/// What offshoot knows of one key it seeded into one task's env file.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Mark {
+    /// A hash of the value it wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seeded: Option<String>,
+    /// A hash of the hand-edited value it last said it was keeping, so that
+    /// is said once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    told: Option<String>,
+}
+
+fn hash(value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(value.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A task's record of what was seeded. It lives in the state directory, not
+/// the task's own state directory, because the env file it describes
+/// outlives `down --destroy`; `reap` removes it with the task.
+pub fn record_path(paths: &Paths, project: &str, slug: &str) -> PathBuf {
+    paths
+        .state
+        .join("seeds")
+        .join(format!("{project}--{slug}.json"))
+}
+
+fn read_record(path: &Path) -> BTreeMap<String, Mark> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Where the env file's `current` value stands against the source's.
+fn judge(current: Option<&str>, mark: Option<&Mark>, source: &str) -> Held {
+    let Some(current) = current.filter(|v| !v.is_empty()) else {
+        return Held::Absent;
+    };
+    let have = hash(current);
+    if have == hash(source) {
+        Held::Current
+    } else if mark.and_then(|m| m.seeded.as_deref()) == Some(have.as_str()) {
+        Held::Stale
+    } else {
+        Held::HandEdited
+    }
+}
+
+/// Seed a task's env file. A key that is absent (or an empty placeholder) is
+/// written. A key that still holds what offshoot seeded, when the source
+/// now says something else, is updated and named. A key edited by hand is
+/// kept, and named once. A key with no record that already holds the
+/// source's value is adopted silently: every task seeded before there was a
+/// record. `file` is the env file's name, for the messages.
+pub fn seed(
+    paths: &Paths,
+    project: &str,
+    slug: &str,
+    env_path: &Path,
+    file: &str,
+    seeds: &[Seed],
+) -> Result<()> {
+    if seeds.is_empty() {
+        return Ok(());
+    }
+    let present = envfile::read(env_path);
+    let path = record_path(paths, project, slug);
+    let before = read_record(&path);
+    let mut record = before.clone();
+    let mut writes: Vec<(String, String)> = Vec::new();
+    let mut said: Vec<String> = Vec::new();
+    for s in seeds {
+        let name = &s.secret.name;
+        let current = present.get(name).map(String::as_str);
+        let mark = record.entry(name.clone()).or_default();
+        match judge(current, Some(mark), &s.value) {
+            Held::Absent => {
+                writes.push((name.clone(), s.value.clone()));
+                said.push(format!("seeded {name} from {}", s.secret.origin()));
+            }
+            Held::Stale => {
+                writes.push((name.clone(), s.value.clone()));
+                said.push(format!(
+                    "updated {name} in {file}: its source changed ({})",
+                    s.secret.origin()
+                ));
+            }
+            Held::Current => {}
+            Held::HandEdited => {
+                let have = hash(current.unwrap_or_default());
+                if mark.told.as_deref() != Some(have.as_str()) {
+                    ui::note(format!(
+                        "{name} in {file} was edited by hand, so it is kept; its source, {}, \
+                         says something else",
+                        s.secret.origin()
+                    ));
+                    mark.told = Some(have);
+                }
+                continue;
+            }
+        }
+        *mark = Mark {
+            seeded: Some(hash(&s.value)),
+            told: None,
+        };
+    }
+    if !writes.is_empty() {
+        envfile::upsert(env_path, &writes)?;
+        for line in said {
+            ui::step(line);
+        }
+    }
+    if record != before {
+        let text = serde_json::to_string_pretty(&record)?;
+        envfile::write_atomic(&path, &text)
+            .with_context(|| format!("recording what was seeded in {}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// What a `sh` or `agent` session gets: every secret the project's tasks
@@ -225,5 +370,27 @@ mod tests {
             .map(|s| format!("{} {}", s.name, s.source))
             .collect();
         assert_eq!(names, vec!["CRM file:crm", "TOKEN env:SHARED"]);
+    }
+
+    #[test]
+    fn only_what_offshoot_wrote_is_ever_updated() {
+        let mark = |v: &str| Mark {
+            seeded: Some(hash(v)),
+            told: None,
+        };
+        // nothing there, or a template's empty placeholder
+        assert_eq!(judge(None, None, "new"), Held::Absent);
+        assert_eq!(judge(Some(""), Some(&mark("old")), "new"), Held::Absent);
+        // the source's value, with a record or without (adopted)
+        assert_eq!(judge(Some("new"), None, "new"), Held::Current);
+        assert_eq!(judge(Some("new"), Some(&mark("old")), "new"), Held::Current);
+        // ours, and the source moved on
+        assert_eq!(judge(Some("old"), Some(&mark("old")), "new"), Held::Stale);
+        // not ours: edited by hand, or there before there was a record
+        assert_eq!(
+            judge(Some("mine"), Some(&mark("old")), "new"),
+            Held::HandEdited
+        );
+        assert_eq!(judge(Some("old"), None, "new"), Held::HandEdited);
     }
 }

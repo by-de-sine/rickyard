@@ -240,7 +240,7 @@ impl Prepared {
             owned.push((k.clone(), self.expand(v, &alloc.ports)));
         }
         if !owned.is_empty() {
-            let written = envfile::upsert(&env_path, &owned, false)?;
+            let written = envfile::upsert(&env_path, &owned)?;
             if !written.is_empty() {
                 ui::step(format!(
                     "wrote {} into {}",
@@ -252,22 +252,14 @@ impl Prepared {
         // the claim is in the env file now, where a sibling's scan finds it
         drop(alloc.guard.take());
         let seeds = secrets::resolve(paths, &self.task.project.name)?;
-        if !seeds.is_empty() {
-            let entries: Vec<(String, String)> = seeds
-                .iter()
-                .map(|s| (s.secret.name.clone(), s.value.clone()))
-                .collect();
-            let written = envfile::upsert(&env_path, &entries, true)?;
-            for s in &seeds {
-                if written.contains(&s.secret.name) {
-                    ui::step(format!(
-                        "seeded {} from {}",
-                        s.secret.name,
-                        s.secret.origin()
-                    ));
-                }
-            }
-        }
+        secrets::seed(
+            paths,
+            &self.task.project.name,
+            &self.task.slug,
+            &env_path,
+            &self.manifest.env.file,
+            &seeds,
+        )?;
         let present = envfile::read(&env_path);
         for need in &self.manifest.needs.env {
             if present.get(need).is_none_or(|v| v.is_empty()) {

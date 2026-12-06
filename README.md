@@ -326,19 +326,29 @@ ROLLBAR_TOKEN = "file:rollbar"        # <config>/secrets/rollbar, or an absolute
 ```
 
 Only names listed there are ever read; the ambient environment is never
-scanned. They reach a task two ways. `up` seeds them into its env file,
-once, and never overwrites them (a key the template ships empty,
-`GH_TOKEN=`, counts as not there yet), for the compose services that
-forward them. `sh` and `agent` read them fresh from their sources and set
-them in the session's environment, in the container or on the host, so a
-project with no stack gets them too and a rotated token reaches the next
-session at once; a source that cannot be read is named and the session
-still starts. The first time a project's secrets go anywhere, by whichever
-verb, each name, its source and its layer is printed and you are asked
-once; after that they go silently. A manifest may say `[needs] env =
-["GH_TOKEN"]` so the tool can say "this project wants GH_TOKEN and you have
-not provided one", but a declaration reads nothing. A team member brings a
-token however they like.
+scanned. A secret reaches a task two ways.
+
+`up` seeds it into the task's env file, for the compose services that
+forward it (a key the template ships empty, `GH_TOKEN=`, counts as not
+there yet). It never overwrites what offshoot did not write: it keeps a
+hash of each value it seeded, per task, so on a later `up` a key that still
+holds that value and whose source has changed is updated and named, while a
+key edited by hand is kept and named once. A key from before there was such
+a record that already holds the source's value is taken as offshoot's. The
+record outlives `down --destroy`, as the worktree does, and goes when
+`reap` deletes the task.
+
+`sh` and `agent` read it fresh from its source and set it in the session's
+environment, in the container or on the host, so a project with no stack
+gets it too and a rotated token reaches the next session at once. A source
+that cannot be read is named and the session still starts.
+
+The first time a project's secrets go anywhere, by whichever verb, each
+name, its source and its layer is printed and you are asked once; after
+that they go silently. A manifest may say `[needs] env = ["GH_TOKEN"]` so
+the tool can say "this project wants GH_TOKEN and you have not provided
+one", but a declaration reads nothing. A team member brings a token however
+they like.
 
 ## The agent
 

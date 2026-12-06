@@ -344,3 +344,79 @@ fn a_session_gets_the_projects_secrets_fresh_and_never_on_a_command_line() {
     );
     assert!(out.contains("env=kb-value"), "{out}");
 }
+
+#[test]
+fn a_rotated_source_reaches_the_env_file_but_a_hand_edit_is_kept() {
+    let f = Fixture::new();
+    f.project_with("alpha", &as_refs(&compose_files(28410)));
+    let t = f.trusted_task("alpha", "t1");
+    let source = f.tmp.path().join("secrets/token");
+    f.write(&source, "v1\n");
+    f.write_config("[projects.alpha.secrets]\nTOKEN = \"file:token\"\nOTHER = \"file:token\"\n");
+    let up = || {
+        f.cmd()
+            .env("DEV_YES", "1")
+            .args(["up", "alpha", "t1"])
+            .assert()
+            .success()
+    };
+    up();
+    let env = || f.read(&t.join(".env"));
+    assert!(env().contains("TOKEN=v1\n"), "{}", env());
+    // rotated: what offshoot wrote follows
+    f.write(&source, "v2\n");
+    up().stderr(contains(
+        "updated TOKEN in .env: its source changed (file:token (project))",
+    ));
+    assert!(env().contains("TOKEN=v2\n") && env().contains("OTHER=v2\n"));
+    // edited by hand: kept, and said once
+    let text = env().replace("TOKEN=v2\n", "TOKEN=mine\n");
+    f.write(&t.join(".env"), &text);
+    f.write(&source, "v3\n");
+    up().stderr(
+        contains("TOKEN in .env was edited by hand, so it is kept")
+            .and(contains("updated OTHER in .env")),
+    );
+    assert!(env().contains("TOKEN=mine\n") && env().contains("OTHER=v3\n"));
+    up().stderr(contains("edited by hand").not());
+    // the record outlives `down --destroy`, as the worktree does
+    f.cmd()
+        .args(["down", "--destroy", "alpha", "t1"])
+        .assert()
+        .success();
+    let record = f.state.join("seeds/alpha--t1.json");
+    assert!(record.is_file());
+    f.write(&source, "v4\n");
+    up().stderr(contains("updated OTHER in .env").and(contains("edited by hand").not()));
+    assert!(env().contains("TOKEN=mine\n") && env().contains("OTHER=v4\n"));
+    // a value no record speaks for, already the source's, is adopted silently
+    std::fs::remove_file(&record).unwrap();
+    up().stderr(contains("OTHER").not());
+    f.write(&source, "v5\n");
+    up().stderr(contains("updated OTHER in .env"));
+    // and none of it is ever printed
+    assert!(!f.read(&record).contains("v5"));
+}
+
+#[test]
+fn reaping_a_task_for_good_takes_its_seed_record() {
+    let f = Fixture::new();
+    f.project_with("alpha", &as_refs(&compose_files(28420)));
+    f.trusted_task("alpha", "t1");
+    f.write(&f.tmp.path().join("secrets/token"), "v1\n");
+    f.write_config("[projects.alpha.secrets]\nTOKEN = \"file:token\"\n");
+    f.cmd()
+        .env("DEV_YES", "1")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success();
+    let record = f.state.join("seeds/alpha--t1.json");
+    assert!(record.is_file());
+    // a task with no commits is finished at once
+    f.cmd()
+        .args(["reap", "--destroy", "--yes", "alpha", "t1"])
+        .assert()
+        .success();
+    assert!(!f.root.join("alpha/t1").exists());
+    assert!(!record.exists());
+}
