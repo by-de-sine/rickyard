@@ -168,7 +168,7 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
         // `url --all` refuses names, so after it there is nothing to offer
         "url" if t.all => Vec::new(),
         "url" | "up" | "down" | "restart" | "logs" | "test" | "sh" | "agent" | "reap"
-        | "unreap" | "trust" | "which" => match t.names.len() {
+        | "unreap" | "trust" | "which" | "env" => match t.names.len() {
             0 => first()?,
             1 => second(&t)?,
             _ => Vec::new(),

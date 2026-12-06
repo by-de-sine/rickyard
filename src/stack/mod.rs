@@ -108,6 +108,24 @@ fn refuse_shared_name(paths: &Paths, task: &Task, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// `[projects.<name>] compose` from the user's config, resolved: `~` and
+/// paths relative to the config directory.
+pub fn user_compose_files(paths: &Paths, project: &str) -> Vec<PathBuf> {
+    paths
+        .project_config(project)
+        .compose
+        .iter()
+        .map(|f| {
+            let p = crate::config::expand_tilde(f);
+            if p.is_absolute() {
+                p
+            } else {
+                paths.config_dir.join(p)
+            }
+        })
+        .collect()
+}
+
 impl Prepared {
     /// Every hostname this stack would publish fits a DNS label and is
     /// nobody else's.
@@ -152,19 +170,7 @@ impl Prepared {
 
     /// `[projects.<name>] compose` from the user's config, resolved.
     pub fn user_compose_files(&self, paths: &Paths) -> Vec<PathBuf> {
-        paths
-            .project_config(&self.task.project.name)
-            .compose
-            .iter()
-            .map(|f| {
-                let p = crate::config::expand_tilde(f);
-                if p.is_absolute() {
-                    p
-                } else {
-                    paths.config_dir.join(p)
-                }
-            })
-            .collect()
+        user_compose_files(paths, &self.task.project.name)
     }
 
     /// The route record this stack publishes: preview first, then `[hosts]`.

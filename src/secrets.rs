@@ -182,8 +182,10 @@ pub fn resolve(paths: &Paths, project: &str) -> Result<Vec<Seed>> {
 #[serde(rename_all = "kebab-case")]
 pub enum Held {
     /// Not there, or there but empty (a template's placeholder): `up` seeds it.
+    #[serde(rename = "not-seeded")]
     Absent,
     /// The source's value.
+    #[serde(rename = "seeded")]
     Current,
     /// What offshoot seeded, and the source has moved on: `up` updates it.
     Stale,

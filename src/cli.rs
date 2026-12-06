@@ -57,6 +57,8 @@ pub enum Verb {
     Trust(TrustArgs),
     /// Set, list or remove your secrets without editing config; never shows a value
     Secret(SecretArgs),
+    /// What of yours enters a task, and from where: secrets, carry list, agent, compose files
+    Env(EnvArgs),
     /// Stop stacks nobody has used for a while; nothing is deleted, and `up` brings one back
     Sleep(SleepArgs),
     /// Sweep for what `reap` does not take: stray files, orphans, leftovers
@@ -247,6 +249,16 @@ pub struct TrustArgs {
 }
 
 #[derive(Args)]
+pub struct EnvArgs {
+    /// `<project> <task>`, `<task>`, `<project>`, or nothing for where you stand
+    #[arg(value_name = "NAME", num_args = 0..=2)]
+    pub names: Vec<String>,
+    /// Machine-readable output (`format: 1`)
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args)]
 pub struct SecretArgs {
     #[command(subcommand)]
     pub action: SecretAction,
@@ -334,6 +346,7 @@ pub fn run() -> Result<()> {
         Verb::Unreap(args) => cmd::unreap::run(&paths, &ctx, args),
         Verb::Trust(args) => cmd::trust::run(&paths, &ctx, args),
         Verb::Secret(args) => cmd::secret::run(&paths, &ctx, args),
+        Verb::Env(args) => cmd::env::run(&paths, &ctx, args),
         Verb::Sleep(args) => cmd::sleep::run(&paths, args),
         Verb::Doctor(args) => cmd::doctor::run(&paths, args),
         Verb::Which(args) => cmd::which::run(&ctx, args),

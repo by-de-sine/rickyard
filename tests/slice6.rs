@@ -616,3 +616,91 @@ fn completion_knows_the_secret_verb() {
     assert_eq!(words(&["4", "secret", "rm", "alpha", ""]), ["STORED"]);
     assert_eq!(words(&["3", "secret", "set", "--"]), ["--shared"]);
 }
+
+#[test]
+fn env_says_what_enters_a_task_and_from_where_but_never_a_value() {
+    let f = Fixture::new();
+    f.project_with("alpha", &as_refs(&compose_files(28610)));
+    f.init_project("beta");
+    let t = f.trusted_task("alpha", "t1");
+    f.task("beta", "u1");
+    f.write(&f.tmp.path().join("secrets/crm"), "crm-value\n");
+    f.write(&f.tmp.path().join("tools/kb"), "#!/bin/sh\n");
+    f.write(&f.tmp.path().join("alpha.box.yml"), "services: {}\n");
+    f.write_config(
+        "[secrets]\nCRM_KEY = \"file:crm\"\n\
+         [projects.alpha.secrets]\nTRACKER = \"env:ALPHA_TRACKER\"\n\
+         [carry.kb]\nsource = \"tools/kb\"\n\
+         [projects.alpha.carry.login]\nsource = \"~/.tracker/alpha.json\"\ndest = \"~/.tracker/auth.json\"\nrun = \"pick\"\n\
+         [agent]\ncommand = \"fake-agent --x\"\nenv = { SHARED_SETTING = \"s3cret-ish\" }\n\
+         [projects.alpha.agent]\nargs = [\"--mcp-config\", \"~/mcp/alpha.json\"]\nmounts = [\"~/mcp:ro\"]\n\
+         [projects.alpha]\ncompose = [\"alpha.box.yml\"]\n",
+    );
+    f.cmd()
+        .env("ALPHA_TRACKER", "tracker-value")
+        .env("DEV_YES", "1")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success();
+    let out = stdout_of(
+        f.cmd()
+            .env("ALPHA_TRACKER", "tracker-value")
+            .current_dir(&t)
+            .args(["env"]),
+    );
+    let flat: Vec<String> = out
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    for want in [
+        "==> what of yours enters alpha/t1",
+        "NAME LAYER SOURCE IN .env",
+        "CRM_KEY shared file:crm seeded",
+        "TRACKER project env:ALPHA_TRACKER seeded",
+        "kb shared tool kb",
+        "login project file ~/.tracker/auth.json ~/.tracker/alpha.json (through `pick`)",
+        "command fake-agent",
+        "args --x --mcp-config ~/mcp/alpha.json",
+        "env SHARED_SETTING",
+        "mounts ~/mcp:ro",
+    ] {
+        assert!(
+            flat.iter().any(|l| l.contains(want)),
+            "no {want:?} in:\n{out}"
+        );
+    }
+    assert!(
+        out.contains(&f.tmp.path().join("alpha.box.yml").display().to_string()),
+        "{out}"
+    );
+    for value in ["crm-value", "tracker-value", "s3cret-ish"] {
+        assert!(!out.contains(value), "a value was shown: {out}");
+    }
+
+    let json = stdout_of(
+        f.cmd()
+            .env("ALPHA_TRACKER", "rotated")
+            .args(["env", "alpha", "t1", "--json"]),
+    );
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(doc["format"], 1);
+    assert_eq!(doc["task"], "t1");
+    assert_eq!(doc["secrets"][1]["name"], "TRACKER");
+    assert_eq!(doc["secrets"][1]["layer"], "project");
+    assert_eq!(doc["secrets"][1]["state"], "stale");
+    assert_eq!(doc["carry"][1]["kind"], "file");
+    assert_eq!(doc["agent"]["env"][0], "SHARED_SETTING");
+    assert!(
+        !json.contains("rotated") && !json.contains("s3cret-ish"),
+        "{json}"
+    );
+
+    // another project's task: nothing of alpha's, and no env file to hold secrets
+    let json = stdout_of(f.cmd().args(["env", "beta", "u1", "--json"]));
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(doc["secrets"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["secrets"][0]["state"], serde_json::Value::Null);
+    assert_eq!(doc["carry"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["agent"]["args"], serde_json::json!(["--x"]));
+    assert_eq!(doc["compose"], serde_json::json!([]));
+}

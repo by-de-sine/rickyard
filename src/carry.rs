@@ -148,6 +148,18 @@ fn anchored(paths: &Paths, e: &Entry) -> Entry {
     e
 }
 
+/// How an entry goes in and where it lands, in words, for `env`: `tool`
+/// (on `PATH` as), `file` (written at), `read-only` (mounted at) or
+/// `variable` (set as). An entry that reads as none of them is the error.
+pub fn describe(listed: &Listed) -> Result<(&'static str, String)> {
+    Ok(match kind(&listed.table, &listed.entry)? {
+        Kind::Mount(_, dest) => ("read-only", dest),
+        Kind::Tool(_, dest) => ("tool", dest),
+        Kind::File(_, dest) => ("file", dest),
+        Kind::Env(_, dest) => ("variable", dest),
+    })
+}
+
 /// Where a project's own tools are kept on the host.
 pub fn project_dir(paths: &Paths, project: &str) -> PathBuf {
     paths.state.join("carry-projects").join(project)

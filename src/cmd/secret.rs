@@ -161,11 +161,11 @@ fn ls(paths: &Paths, ctx: &Ctx, project: Option<String>) -> Result<()> {
         if shared.is_empty() {
             ui::step("no shared secrets");
         } else {
-            let rows = shared
+            let rows: Vec<Vec<String>> = shared
                 .iter()
                 .map(|s| vec![s.name.clone(), s.layer.word().to_string(), s.source.clone()])
                 .collect();
-            print_rows(&["NAME", "LAYER", "SOURCE"], rows);
+            ui::table("", &["NAME", "LAYER", "SOURCE"], &rows);
         }
         ui::note(format!(
             "`{BIN} secret ls <project>` adds a project's own, and how its tasks hold them"
@@ -184,7 +184,7 @@ fn ls(paths: &Paths, ctx: &Ctx, project: Option<String>) -> Result<()> {
     let mut header = vec!["NAME", "LAYER", "SOURCE"];
     header.extend(tasks.iter().map(|(slug, _)| slug.as_str()));
     let mut stale = false;
-    let rows = declared
+    let rows: Vec<Vec<String>> = declared
         .iter()
         .zip(&values)
         .map(|(s, value)| {
@@ -197,7 +197,7 @@ fn ls(paths: &Paths, ctx: &Ctx, project: Option<String>) -> Result<()> {
             row
         })
         .collect();
-    print_rows(&header, rows);
+    ui::table("", &header, &rows);
     for e in values.iter().filter_map(|v| v.as_ref().err()) {
         ui::note(format!("{e:#}"));
     }
@@ -224,25 +224,4 @@ pub fn task_seeds(paths: &Paths, project: &str) -> Result<Vec<(String, TaskSeeds
         }
     }
     Ok(out)
-}
-
-fn print_rows(header: &[&str], rows: Vec<Vec<String>>) {
-    let mut widths: Vec<usize> = header.iter().map(|h| h.len()).collect();
-    for row in &rows {
-        for (i, cell) in row.iter().enumerate() {
-            widths[i] = widths[i].max(cell.len());
-        }
-    }
-    let line = |cells: Vec<&str>| {
-        let text: Vec<String> = cells
-            .iter()
-            .enumerate()
-            .map(|(i, c)| format!("{c:<w$}", w = widths[i]))
-            .collect();
-        println!("{}", text.join("  ").trim_end());
-    };
-    line(header.to_vec());
-    for row in &rows {
-        line(row.iter().map(String::as_str).collect());
-    }
 }

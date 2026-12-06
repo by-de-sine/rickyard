@@ -71,6 +71,7 @@ requests.
 | `secret set [--shared \| <project>] <NAME>` / `secret ls [<project>]` / `secret rm [--shared \| <project>] <NAME>` | store a secret without editing config (the value from stdin, or a prompt that does not echo), list what a project's tasks get and how each task holds it, remove a stored one; never prints a value |
 | `sleep [--apply] [--json] [--idlest] [--idle-hours h]` | stop the stacks nobody has used for a while; nothing is deleted, and `up`, `sh` or `agent` brings one back |
 | `doctor [--fix [--yes]] [--no-fetch]` | sweep for what `reap` does not take: stale work, stray files, orphaned routes and stacks, dangling images and volumes, merged branches; then your own checks |
+| `env [<project>] [<task>] [--json]` | what of yours enters a task, and from where: its secrets (layer, source, how its env file holds each), carry list, agent (command, arguments, variable names, mounts) and your compose files; never a value |
 | `which [<project>] [<task>]` | print `<project> <slug>` for the task the names (or the directory you stand in) mean, for scripts |
 | `sync` | regenerate the router's config from the route records and reload it (after a boot, or a record edited by hand) |
 | `share <file.html> [name] [--dir d]` | bundle a page and what it loads into one self-contained HTML file |
@@ -309,9 +310,12 @@ yours.
 What is yours comes in two layers. **Shared** is what every project's tasks
 get: the top-level `[secrets]`, `[carry.*]` and `[agent]` tables.
 **Per-project** is what one project's tasks get, the same tables under
-`[projects.<name>]`, added on top and winning where a name is in both. Nothing declared for one project ever enters
-another's task. A knowledge base every project uses is shared; the error
-tracker one client uses is that project's.
+`[projects.<name>]`, added on top and winning where a name is in both.
+Nothing declared for one project ever enters another's task. A knowledge
+base every project uses is shared; the error tracker one client uses is
+that project's. `offshoot env [<project>] [<task>]` says, for one task,
+what enters it from each layer and from where, without a value (`--json`
+for a script: `format: 1`, fields only ever added, like `ls --json`).
 
 ### Secrets
 

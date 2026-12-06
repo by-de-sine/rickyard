@@ -4,6 +4,7 @@ pub mod copy;
 pub mod doctor;
 pub mod down;
 pub mod enter;
+pub mod env;
 pub mod init;
 pub mod logs;
 pub mod ls;
