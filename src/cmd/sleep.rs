@@ -190,8 +190,8 @@ fn running(paths: &Paths, task: &Task) -> Option<stack::Prepared> {
         return None;
     }
     if !matches!(
-        trust::status(&paths.state, &task.dir),
-        Ok(trust::Status::Trusted(_))
+        trust::status(&paths.state, task),
+        Ok(trust::Status::Trusted { .. })
     ) {
         return None;
     }

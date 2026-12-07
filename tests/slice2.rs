@@ -60,6 +60,52 @@ fn up_refuses_an_untrusted_dev_directory() {
 }
 
 #[test]
+fn a_task_holding_files_the_project_approved_runs_without_asking() {
+    let f = Fixture::new();
+    let files = compose_files(24410);
+    f.project_with("alpha", &as_refs(&files));
+    f.trusted_task("alpha", "t1");
+    // the task's own worktree was never approved; its files were, in t1
+    f.task("alpha", "t2");
+    f.cmd()
+        .args(["task", "alpha", "t2"])
+        .assert()
+        .success()
+        .stdout(contains(
+            "trust     ok (same as approved in another alpha worktree)",
+        ));
+    f.cmd().args(["up", "alpha", "t2"]).assert().success();
+    f.cmd()
+        .args(["sh", "alpha", "t2", "--", "sh", "-c", "echo $DEV_SLUG"])
+        .assert()
+        .success()
+        .stdout(contains("t2\n"));
+    f.native_agent("fake-agent", "1.0.0");
+    f.write_config("[agent]\ncommand = \"fake-agent\"\ncarry = true\n");
+    f.cmd()
+        .env("STUB_PLATFORM", fixture::host_platform())
+        .args(["agent", "alpha", "t2"])
+        .assert()
+        .success()
+        .stdout(contains("fake-agent 1.0.0").and(contains("slug=t2")));
+    // and a change in it is still refused, before anything runs
+    f.cmd().args(["down", "alpha", "t2"]).assert().success();
+    let before = f.calls();
+    let t2 = f.root.join("alpha/t2");
+    let stack = f.read(&t2.join(".dev/stack.toml"));
+    f.write(
+        &t2.join(".dev/stack.toml"),
+        &format!("{stack}\n# changed\n"),
+    );
+    f.cmd()
+        .args(["up", "alpha", "t2"])
+        .assert()
+        .failure()
+        .stderr(contains("modified  .dev/stack.toml"));
+    assert_eq!(f.calls(), before, "nothing ran");
+}
+
+#[test]
 fn up_runs_the_compose_lifecycle_in_order() {
     let f = Fixture::new();
     let files = compose_files(23110);

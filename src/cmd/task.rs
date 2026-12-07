@@ -199,9 +199,13 @@ fn summary(paths: &Paths, task: &Task, from: &str) -> Result<()> {
         ),
         None => format!("none (no {}/{})", manifest::DIR, manifest::FILE),
     };
-    let trust = match trust::status(&paths.state, &task.dir)? {
+    let trust = match trust::status(&paths.state, task)? {
         trust::Status::NoDev => format!("n/a (no {}/ directory)", manifest::DIR),
-        trust::Status::Trusted(_) => "ok".to_string(),
+        trust::Status::Trusted { inherited, .. } if !inherited.is_empty() => format!(
+            "ok (same as approved in another {} worktree)",
+            task.project.name
+        ),
+        trust::Status::Trusted { .. } => "ok".to_string(),
         trust::Status::Untrusted { changes, .. } => format!(
             "untrusted ({}); review {}/ then `{}`",
             changes.join(", "),
