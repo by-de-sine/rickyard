@@ -452,6 +452,11 @@ env   = { TRACKER_PROJECT = "iag" }
 `agent` runs the command in the task's app container when the project runs
 a compose stack, on the host otherwise, and says which. Its config and
 credentials are mounted at their host paths with `HOME` set to match.
+That directory exists in the container only as the parent of those mounts,
+made by the runtime as root, so on the way in it is handed to the session's
+user: what the agent and its tools keep beside the mounts (a package cache,
+logs, a history file) can then be written. A home that is already another
+user's is left alone and named.
 
 **Carry-in.** For agents distributed as a single native binary, the host's
 copy is carried into the container on entry, version-stamped from the native

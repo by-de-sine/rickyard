@@ -588,6 +588,53 @@ fn remove_from(runtime: &Runtime, id: &str, dest: &str) {
         .output();
 }
 
+/// Asked as the session's user: nothing when `$1` can already be written
+/// to, else who the session runs as.
+const WRITABLE: &str = r#"[ -d "$1" ] && [ -w "$1" ] && exit 0
+printf '%s:%s\n' "$(id -u)" "$(id -g)""#;
+
+/// As root. A directory the runtime made as the parent of a mount point is
+/// root's and is handed over; one that is anybody else's is their home and
+/// is left as it is.
+const CLAIM: &str = r#"set -e
+home=$1; owner=$2
+[ -d "$home" ] || mkdir -p "$home"
+[ -O "$home" ] || { echo "it belongs to another user" >&2; exit 1; }
+chown "$owner" "$home""#;
+
+/// Make the home a verb gives its session one that session can write to.
+/// The agent's home is the host's path, which exists in the container only
+/// because the runtime made it for what is mounted beneath it, as root: the
+/// mounts can be written to and nothing beside them can, so a package
+/// cache, a log or a history file the session keeps in its home fails (an
+/// `npx` server cannot make `~/.npm` and never starts). Only the directory
+/// itself changes hands, and only when it is root's.
+pub fn claim_home(runtime: &Runtime, id: &str, home: &str) -> Result<()> {
+    let out = runtime
+        .cmd()
+        .args(["exec", id, "sh", "-c", WRITABLE, "sh", home])
+        .output()
+        .context("running exec")?;
+    if !out.status.success() {
+        bail!("could not ask the container who the session runs as");
+    }
+    let owner = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if owner.is_empty() {
+        return Ok(());
+    }
+    let out = runtime
+        .exec_root(id)
+        .args(["sh", "-c", CLAIM, "sh", home, &owner])
+        .stdin(Stdio::null())
+        .output()
+        .context("running exec")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("{}", err.lines().next().unwrap_or("exec failed").trim());
+    }
+    Ok(())
+}
+
 /// Carry everything on the list into a running container, on the way into
 /// it. `home` is the session's home when the verb sets one (the agent's is
 /// the host's); otherwise the container user's own.

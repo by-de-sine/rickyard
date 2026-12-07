@@ -69,6 +69,59 @@ fn agent_command_may_carry_arguments_as_a_line_or_a_list() {
 }
 
 #[test]
+fn agent_claims_a_home_the_session_cannot_write_to() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let files = compose_files(25060);
+    f.project_with("alpha", &as_refs(&files));
+    f.trusted_task("alpha", "t1");
+    f.native_agent("fake-agent", "1.0.0");
+    f.write_config("[agent]\ncommand = \"fake-agent\"\n");
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    // the script's last line, with the home and the owner it was given; the
+    // stub logs a call once as it arrives and once as it runs
+    let claims = |f: &Fixture| {
+        f.calls()
+            .lines()
+            .filter(|l| l.starts_with("chown \"$owner\" \"$home\" sh "))
+            .count()
+    };
+
+    // a home it can write to is left as it is: nothing runs as root
+    f.cmd().args(["agent", "alpha", "t1"]).assert().success();
+    assert_eq!(claims(&f), 0, "{}", f.calls());
+
+    // root can write anywhere, so there is nothing to see as root
+    let home = f.home.display().to_string();
+    std::fs::set_permissions(&f.home, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let locked = std::fs::write(f.home.join("probe"), "").is_err();
+    let out = f.cmd().args(["agent", "alpha", "t1"]).assert().success();
+    std::fs::set_permissions(&f.home, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !locked {
+        return;
+    }
+    assert_eq!(claims(&f), 2, "{}", f.calls());
+    // the home and who the session runs as follow the script
+    let calls = f.calls();
+    let after = calls
+        .split("chown \"$owner\" \"$home\" sh ")
+        .nth(1)
+        .unwrap();
+    let line = after.lines().next().unwrap();
+    let (dir, owner) = line.rsplit_once(' ').unwrap();
+    assert_eq!(dir, home, "{calls}");
+    assert!(
+        owner.split_once(':').is_some_and(|(u, g)| {
+            !u.is_empty() && u.chars().all(|c| c.is_ascii_digit()) && g.parse::<u32>().is_ok()
+        }),
+        "{calls}"
+    );
+    // the stub's root is the test's own user, so the directory is its own to hand over
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(!stderr.contains("cannot be written to"), "{stderr}");
+}
+
+#[test]
 fn agent_enters_the_container_and_carries_the_host_binary_in() {
     let f = Fixture::new();
     let files = compose_files(25010);
