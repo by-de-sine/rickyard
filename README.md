@@ -688,8 +688,8 @@ What follows from copying direnv, and the one place offshoot goes further:
   is approved when this project approved the same contents at the same name
   (`.dev/hooks/up`, `docker-compose.yml`) in any of its worktrees, one since
   removed included. A new task whose files match what you approved comes up
-  without asking; `task` says `ok (same as approved in another <project>
-  worktree)`, and `trust --check` passes. This grants nothing new: an
+  without asking; `task` says `ok (same as approved in <project>/<slug>)`,
+  naming each worktree it leans on, and `trust --check` passes. This grants nothing new: an
   approved worktree may already check out any branch of the project and stay
   trusted while those files match.
 - **What still asks.** A file whose contents you never approved at that name

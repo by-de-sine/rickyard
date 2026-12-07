@@ -575,9 +575,7 @@ fn trust_is_per_file_contents_and_path() {
         .args(["task", "alpha", "twin"])
         .assert()
         .success()
-        .stdout(contains(
-            "trust     ok (same as approved in another alpha worktree)",
-        ));
+        .stdout(contains("trust     ok (same as approved in alpha/hooky)\n"));
     assert_eq!(
         std::fs::read_dir(f.state.join("allow")).unwrap().count(),
         approvals,
@@ -758,6 +756,18 @@ fn trust_outlives_the_worktree_it_was_given_in() {
         .assert()
         .success()
         .stderr(contains(".dev/hooks/up  as in alpha/gone"));
+    // files approved in different worktrees: `task` names each of them
+    let other = hooked(&f, "alpha", "other", "hooks/down", "#!/bin/sh\necho down\n");
+    f.cmd().args(["trust", "alpha", "other"]).assert().success();
+    let both = hooked(&f, "alpha", "both", "hooks/up", "#!/bin/sh\necho up\n");
+    std::fs::copy(other.join(".dev/hooks/down"), both.join(".dev/hooks/down")).unwrap();
+    f.cmd()
+        .args(["task", "alpha", "both"])
+        .assert()
+        .success()
+        .stdout(contains(
+            "trust     ok (same as approved in alpha/gone, alpha/other)\n",
+        ));
 }
 
 #[test]

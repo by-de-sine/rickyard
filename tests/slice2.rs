@@ -71,9 +71,7 @@ fn a_task_holding_files_the_project_approved_runs_without_asking() {
         .args(["task", "alpha", "t2"])
         .assert()
         .success()
-        .stdout(contains(
-            "trust     ok (same as approved in another alpha worktree)",
-        ));
+        .stdout(contains("trust     ok (same as approved in alpha/t1)\n"));
     f.cmd().args(["up", "alpha", "t2"]).assert().success();
     f.cmd()
         .args(["sh", "alpha", "t2", "--", "sh", "-c", "echo $DEV_SLUG"])
