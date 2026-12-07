@@ -75,6 +75,15 @@ fn in_container(
         }
     }
     let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
+    if let Some(home) = home.as_deref() {
+        // the runtime made it for the mounts, as root; the session keeps more there than they hold
+        if let Err(err) = crate::carry::claim_home(runtime, &id, home) {
+            ui::note(format!(
+                "{home} in the container cannot be written to ({err:#}); what the session \
+                 keeps in its home will fail there"
+            ));
+        }
+    }
     // the user's own list: tools, files and variables, after the agent's so its env wins
     let list = super::enter::carry_in(paths, p, &id, home.as_deref());
     env.extend(list.env.iter().cloned());

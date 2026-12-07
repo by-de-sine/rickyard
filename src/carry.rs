@@ -588,6 +588,81 @@ fn remove_from(runtime: &Runtime, id: &str, dest: &str) {
         .output();
 }
 
+/// Asked as the session's user: nothing when `$1` can already be written
+/// to, else who the session runs as.
+const WRITABLE: &str = r#"[ -d "$1" ] && [ -w "$1" ] && exit 0
+printf '%s:%s\n' "$(id -u)" "$(id -g)""#;
+
+/// As root. A directory the runtime made as the parent of a mount point is
+/// root's and is handed over; anything else there is left as it is. The
+/// path is one the session's user may have had a hand in, and `chown`
+/// follows links, so every directory above the home must be root's alone:
+/// a parent somebody else can write to could be swapped for a link to a
+/// directory of the system's between two entries, or between the check
+/// and the change.
+const CLAIM: &str = r#"set -e
+home=$1; owner=$2
+case "$home" in /*) ;; *) echo "it is not an absolute path" >&2; exit 1 ;; esac
+dir=$home
+while :; do
+  dir=$(dirname "$dir")
+  if [ -e "$dir" ] || [ -L "$dir" ]; then
+    [ -n "$(find "$dir" -maxdepth 0 -type d -user 0 ! -perm -020 ! -perm -002)" ] \
+      || { echo "$dir, above it, is not root's alone" >&2; exit 1; }
+  fi
+  [ "$dir" = / ] && break
+done
+if [ -e "$home" ] || [ -L "$home" ]; then
+  [ -n "$(find "$home" -maxdepth 0 -type d -user 0)" ] \
+    || { echo "it is not a directory of root's to hand over" >&2; exit 1; }
+else
+  umask 022
+  mkdir -p "$home"
+fi
+chown -h "$owner" "$home"
+chmod u+rwx "$home""#;
+
+/// Make the home a verb gives its session one that session can write to.
+/// The agent's home is the host's path, which exists in the container only
+/// because the runtime made it for what is mounted beneath it, as root: the
+/// mounts can be written to and nothing beside them can, so a package
+/// cache, a log or a history file the session keeps in its home fails (an
+/// `npx` server cannot make `~/.npm` and never starts). Only the directory
+/// itself changes hands, and only when it is root's; the session's user is
+/// asked again afterwards, so `Ok` means it can write there.
+pub fn claim_home(runtime: &Runtime, id: &str, home: &str) -> Result<()> {
+    // who the session runs as, or nothing when it can already write there
+    let unable = || -> Result<String> {
+        let out = runtime
+            .cmd()
+            .args(["exec", id, "sh", "-c", WRITABLE, "sh", home])
+            .output()
+            .context("running exec")?;
+        if !out.status.success() {
+            bail!("could not ask the container who the session runs as");
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let owner = unable()?;
+    if owner.is_empty() {
+        return Ok(());
+    }
+    let out = runtime
+        .exec_root(id)
+        .args(["sh", "-c", CLAIM, "sh", home, &owner])
+        .stdin(Stdio::null())
+        .output()
+        .context("running exec")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("{}", err.lines().next().unwrap_or("exec failed").trim());
+    }
+    if !unable()?.is_empty() {
+        bail!("it was handed to the session's user, who still cannot write there");
+    }
+    Ok(())
+}
+
 /// Carry everything on the list into a running container, on the way into
 /// it. `home` is the session's home when the verb sets one (the agent's is
 /// the host's); otherwise the container user's own.
