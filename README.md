@@ -455,8 +455,10 @@ credentials are mounted at their host paths with `HOME` set to match.
 That directory exists in the container only as the parent of those mounts,
 made by the runtime as root, so on the way in it is handed to the session's
 user: what the agent and its tools keep beside the mounts (a package cache,
-logs, a history file) can then be written. A home that is already another
-user's is left alone and named.
+logs, a history file) can then be written. Only a directory of root's is
+handed over, and only where every directory above it is root's alone, so
+the change cannot be led anywhere else; a home that is another user's, or
+that sits under a directory others can write to, is left alone and named.
 
 **Carry-in.** For agents distributed as a single native binary, the host's
 copy is carried into the container on entry, version-stamped from the native

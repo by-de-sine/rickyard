@@ -80,12 +80,8 @@ fn agent_claims_a_home_the_session_cannot_write_to() {
     f.cmd().args(["up", "alpha", "t1"]).assert().success();
     // the script's last line, with the home and the owner it was given; the
     // stub logs a call once as it arrives and once as it runs
-    let claims = |f: &Fixture| {
-        f.calls()
-            .lines()
-            .filter(|l| l.starts_with("chown \"$owner\" \"$home\" sh "))
-            .count()
-    };
+    let last = "chmod u+rwx \"$home\" sh ";
+    let claims = |f: &Fixture| f.calls().lines().filter(|l| l.starts_with(last)).count();
 
     // a home it can write to is left as it is: nothing runs as root
     f.cmd().args(["agent", "alpha", "t1"]).assert().success();
@@ -103,11 +99,7 @@ fn agent_claims_a_home_the_session_cannot_write_to() {
     assert_eq!(claims(&f), 2, "{}", f.calls());
     // the home and who the session runs as follow the script
     let calls = f.calls();
-    let after = calls
-        .split("chown \"$owner\" \"$home\" sh ")
-        .nth(1)
-        .unwrap();
-    let line = after.lines().next().unwrap();
+    let line = calls.lines().find_map(|l| l.strip_prefix(last)).unwrap();
     let (dir, owner) = line.rsplit_once(' ').unwrap();
     assert_eq!(dir, home, "{calls}");
     assert!(
@@ -116,9 +108,17 @@ fn agent_claims_a_home_the_session_cannot_write_to() {
         }),
         "{calls}"
     );
-    // the stub's root is the test's own user, so the directory is its own to hand over
+    // the stub's root is the test's own user and the fixture's directories are
+    // that user's: a home under a directory that is not root's alone is
+    // refused, named, and left as it was, and the agent still ran
     let stderr = String::from_utf8_lossy(&out.get_output().stderr).to_string();
-    assert!(!stderr.contains("cannot be written to"), "{stderr}");
+    assert!(
+        stderr.contains(&format!("{home} in the container cannot be written to"))
+            && stderr.contains("above it, is not root's alone"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&out.get_output().stdout).to_string();
+    assert!(stdout.contains("fake-agent 1.0.0"), "{stdout}");
 }
 
 #[test]
