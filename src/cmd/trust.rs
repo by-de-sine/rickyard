@@ -12,7 +12,7 @@ use crate::ui;
 
 pub fn run(paths: &Paths, ctx: &Ctx, args: TrustArgs) -> Result<()> {
     let task = resolve::resolve(ctx, &args.names, "trust", ProjectAlone::Main)?;
-    match trust::status(&paths.state, &task.dir)? {
+    match trust::status(&paths.state, &task)? {
         Status::NoDev => {
             ui::step(format!(
                 "{} has no {}/ directory; nothing to trust",
@@ -21,12 +21,40 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: TrustArgs) -> Result<()> {
             ));
             Ok(())
         }
-        Status::Trusted(items) => {
+        Status::Trusted { items, inherited } if inherited.is_empty() => {
             ui::step(format!(
                 "{}/ in {} is trusted ({} files)",
                 manifest::DIR,
                 task.label(),
                 items.len()
+            ));
+            Ok(())
+        }
+        Status::Trusted { items, inherited } => {
+            ui::step(format!(
+                "{}/ in {} is trusted ({} files, {} the same as approved in another {} worktree):",
+                manifest::DIR,
+                task.label(),
+                items.len(),
+                inherited.len(),
+                task.project.name
+            ));
+            for i in &inherited {
+                ui::note(format!(
+                    "{}  as in {}/{}",
+                    i.name, task.project.name, i.from
+                ));
+            }
+            if args.check {
+                return Ok(());
+            }
+            // Asked to trust it: record approvals of its own, as for any
+            // other worktree, so it no longer leans on the other's.
+            let dir = trust::allow(&paths.state, &items)?;
+            ui::step(format!(
+                "recorded {} approvals in {}",
+                items.len(),
+                dir.display()
             ));
             Ok(())
         }

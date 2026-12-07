@@ -5,17 +5,27 @@
 //! the user. Each such file needs an approval: a file in `<state>/allow/`
 //! named by the SHA-256 of the file's absolute path, a newline, and its
 //! contents (direnv's `fileHash`), holding that path. Approvals accumulate,
-//! so going back to approved contents asks nothing, and they are bound to a
-//! path, so every worktree is approved on its own. A verb that would execute
-//! any of it refuses while one file lacks an approval, names those files, and
-//! names `offshoot trust`. There is no sandbox. The approval is the boundary.
+//! so going back to approved contents asks nothing.
+//!
+//! An approval is bound to a path, but a file is also approved when the same
+//! project approved the same contents at the same name in another of its
+//! worktrees, removed since or not. Any worktree of a project can check out
+//! any of its branches and stay trusted while those files match, so a new
+//! worktree holding them grants nothing a checkout would not. Another
+//! project, other contents, or the same contents under another name still
+//! ask: a compose file and a hook carry different authority. Inheriting
+//! writes nothing; `allow/` holds only what `trust` was asked to approve.
+//!
+//! A verb that would execute any of it refuses while one file lacks an
+//! approval, names those files, and names `offshoot trust`. There is no
+//! sandbox. The approval is the boundary.
 
 use anyhow::{anyhow, Context, Result};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::layout::Task;
+use crate::layout::{self, Task};
 use crate::manifest;
 use crate::ui::BIN;
 
@@ -27,12 +37,28 @@ pub struct Item {
     /// Absolute; part of the hash.
     pub path: PathBuf,
     pub hash: String,
+    /// What was hashed, to ask whether another worktree approved it.
+    contents: Vec<u8>,
+}
+
+/// A file approved only through another worktree of the same project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inherited {
+    /// As in [`Item::name`].
+    pub name: String,
+    /// The worktree whose approval covers it; it may since have been removed.
+    pub from: String,
 }
 
 pub enum Status {
     /// The worktree has no `.dev/` directory; nothing to trust or refuse.
     NoDev,
-    Trusted(Vec<Item>),
+    Trusted {
+        items: Vec<Item>,
+        /// The items approved only through another worktree; empty when
+        /// every item has an approval of its own.
+        inherited: Vec<Inherited>,
+    },
     Untrusted {
         /// Everything that needs an approval, approved already or not.
         items: Vec<Item>,
@@ -62,19 +88,26 @@ pub fn items(worktree: &Path) -> Result<Vec<Item>> {
         if !path.is_file() {
             continue;
         }
-        let hash = hash(&path)?;
-        out.push(Item { name, path, hash });
+        let contents =
+            std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        let hash = hash(path.as_os_str().as_encoded_bytes(), &contents);
+        out.push(Item {
+            name,
+            path,
+            hash,
+            contents,
+        });
     }
     Ok(out)
 }
 
-fn hash(path: &Path) -> Result<String> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+/// direnv's `fileHash`: the path, a newline, the contents.
+fn hash(path: &[u8], contents: &[u8]) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(path.as_os_str().as_encoded_bytes());
+    hasher.update(path);
     hasher.update(b"\n");
-    hasher.update(&bytes);
-    Ok(format!("{:x}", hasher.finalize()))
+    hasher.update(contents);
+    format!("{:x}", hasher.finalize())
 }
 
 /// Collect the files under `dir`, following links. `stack` holds the real
@@ -136,26 +169,93 @@ pub fn allow(state: &Path, items: &[Item]) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Does everything in `worktree` that needs an approval have one?
-pub fn status(state: &Path, worktree: &Path) -> Result<Status> {
-    if manifest::dev_dir(worktree).is_none() {
+/// Where `path` sits in `project_dir`'s layout: the worktree's slug and the
+/// name below it, joined with `/`. `None` outside the layout, and for a
+/// name that is not plain (`..`, `.`, a root), which is never inherited.
+fn in_project(project_dir: &Path, path: &Path) -> Option<(String, String)> {
+    let mut parts = path.strip_prefix(project_dir).ok()?.components();
+    let slug = match parts.next()? {
+        std::path::Component::Normal(s) => s.to_str()?.to_string(),
+        _ => return None,
+    };
+    layout::validate_slug(&slug).ok()?;
+    let mut name = Vec::new();
+    for part in parts {
+        match part {
+            std::path::Component::Normal(s) => name.push(s.to_str()?),
+            _ => return None,
+        }
+    }
+    (!name.is_empty()).then(|| (slug, name.join("/")))
+}
+
+/// Does everything in the task's worktree that needs an approval have one,
+/// of its own or inherited from another worktree of the same project?
+pub fn status(state: &Path, task: &Task) -> Result<Status> {
+    if manifest::dev_dir(&task.dir).is_none() {
         return Ok(Status::NoDev);
     }
-    let items = items(worktree)?;
+    let items = items(&task.dir)?;
     let dir = allow_dir(state);
     let pending: Vec<&Item> = items
         .iter()
         .filter(|i| !dir.join(&i.hash).is_file())
         .collect();
     if pending.is_empty() {
-        return Ok(Status::Trusted(items));
+        return Ok(Status::Trusted {
+            items,
+            inherited: Vec::new(),
+        });
     }
     let known = approved_paths(state);
-    let seen = |i: &Item| known.contains(&i.path.display().to_string());
-    let changes = if !items.iter().any(seen) {
+    // Every approval in this project, by the name it was made under. Items
+    // carry the worktree made absolute, so the project directory is too.
+    let project_dir = std::path::absolute(&task.project.dir)
+        .with_context(|| format!("resolving {}", task.project.dir.display()))?;
+    let worktree = std::path::absolute(&task.dir)
+        .with_context(|| format!("resolving {}", task.dir.display()))?;
+    let mut by_name: BTreeMap<String, Vec<(String, &str)>> = BTreeMap::new();
+    for path in &known {
+        if let Some((slug, name)) = in_project(&project_dir, Path::new(path)) {
+            by_name.entry(name).or_default().push((slug, path));
+        }
+    }
+    let name_of = |i: &Item| {
+        in_project(&project_dir, &i.path)
+            .filter(|(slug, _)| worktree == project_dir.join(slug))
+            .map(|(_, name)| name)
+    };
+    let mut inherited = Vec::new();
+    let mut refused = Vec::new();
+    for item in pending {
+        // The same bytes approved at the same name in another worktree:
+        // its approval is the one this item's contents would have there.
+        let from = name_of(item)
+            .and_then(|n| by_name.get(&n))
+            .into_iter()
+            .flatten()
+            .find(|(_, path)| dir.join(hash(path.as_bytes(), &item.contents)).is_file());
+        match from {
+            Some((slug, _)) => inherited.push(Inherited {
+                name: item.name.clone(),
+                from: slug.clone(),
+            }),
+            None => refused.push(item),
+        }
+    }
+    if refused.is_empty() {
+        return Ok(Status::Trusted { items, inherited });
+    }
+    // Modified: this path, or this name somewhere in the project, was
+    // approved with other contents. Added: neither ever was.
+    let seen = |i: &Item| {
+        known.contains(&i.path.display().to_string())
+            || name_of(i).is_some_and(|n| by_name.contains_key(&n))
+    };
+    let changes = if by_name.is_empty() && !items.iter().any(seen) {
         vec!["never trusted".to_string()]
     } else {
-        pending
+        refused
             .iter()
             .map(|i| {
                 let word = if seen(i) { "modified" } else { "added" };
@@ -192,4 +292,31 @@ pub fn refusal(task: &Task, changes: &[String]) -> anyhow::Error {
         trust_command(task)
     ));
     anyhow!(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_project;
+    use std::path::Path;
+
+    fn at(path: &str) -> Option<(String, String)> {
+        in_project(Path::new("/r/alpha"), Path::new(path))
+    }
+
+    #[test]
+    fn an_approval_is_placed_by_worktree_and_name() {
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(at("/r/alpha/t1/.dev/hooks/up"), pair("t1", ".dev/hooks/up"));
+        assert_eq!(at("/r/alpha/main/compose.yml"), pair("main", "compose.yml"));
+        // a component boundary, not a string prefix
+        assert_eq!(at("/r/alpha-2/t1/.dev/hooks/up"), None);
+        assert_eq!(at("/r/other/t1/.dev/hooks/up"), None);
+        // not a worktree's file
+        assert_eq!(at("/r/alpha"), None);
+        assert_eq!(at("/r/alpha/t1"), None);
+        assert_eq!(at("/r/alpha/.bare/config"), None);
+        // a name that steps out of its worktree is never inherited
+        assert_eq!(at("/r/alpha/t1/../t2/.dev/x"), None);
+        assert_eq!(at("/r/alpha/t1/.dev/../../x"), None);
+    }
 }

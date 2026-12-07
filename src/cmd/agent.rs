@@ -30,7 +30,7 @@ pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
     crate::shelf::unshelve(paths, &task)?;
     super::sh::wait_for_launch(&task)?;
     if manifest::path(&task.dir).is_file() {
-        if let trust::Status::Untrusted { changes, .. } = trust::status(&paths.state, &task.dir)? {
+        if let trust::Status::Untrusted { changes, .. } = trust::status(&paths.state, &task)? {
             return Err(trust::refusal(&task, &changes));
         }
         let prepared = stack::prepare(paths, &task)?;

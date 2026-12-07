@@ -47,7 +47,7 @@ pub struct Prepared {
 /// Trust, manifest, runtime. The refusal for an untrusted `.dev/` is raised
 /// here, before anything project-controlled could run.
 pub fn prepare(paths: &Paths, task: &Task) -> Result<Prepared> {
-    match trust::status(&paths.state, &task.dir)? {
+    match trust::status(&paths.state, task)? {
         trust::Status::NoDev => bail!(
             "{} has no {}/ directory, so no stack; add {}/{} to the project",
             task.label(),
@@ -56,7 +56,7 @@ pub fn prepare(paths: &Paths, task: &Task) -> Result<Prepared> {
             manifest::FILE
         ),
         trust::Status::Untrusted { changes, .. } => return Err(trust::refusal(task, &changes)),
-        trust::Status::Trusted(_) => {}
+        trust::Status::Trusted { .. } => {}
     }
     let manifest = manifest::load(&task.dir)?.ok_or_else(|| {
         anyhow!(

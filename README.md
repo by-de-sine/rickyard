@@ -682,10 +682,25 @@ While one is missing, every verb that would execute any of them refuses, names
 the files, and names `offshoot trust`, which approves them all. `init` from a
 URL trusts nothing.
 
-What follows from copying direnv:
+What follows from copying direnv, and the one place offshoot goes further:
 
-- **Every worktree is approved on its own.** A new task asks once, even when
-  its files are identical to `main`'s.
+- **An approval reaches the project's other worktrees, file by file.** A file
+  is approved when this project approved the same contents at the same name
+  (`.dev/hooks/up`, `docker-compose.yml`) in any of its worktrees, one since
+  removed included. A new task whose files match what you approved comes up
+  without asking; `task` says `ok (same as approved in <project>/<slug>)`,
+  naming each worktree it leans on, and `trust --check` passes. This grants nothing new: an
+  approved worktree may already check out any branch of the project and stay
+  trusted while those files match.
+- **What still asks.** A file whose contents you never approved at that name
+  in this project (`modified`, measured against every worktree's approvals),
+  a name the project never approved (`added`), and every file of a project
+  with no approvals at all (`never trusted`). Another project's approvals
+  count for nothing, and neither do the same bytes under another name: a
+  hook runs, a compose file mounts.
+- **Inheriting writes nothing.** Your state directory holds only what you
+  approved with `offshoot trust`; running it in an inheriting worktree
+  records approvals of that worktree's own.
 - **Approvals accumulate.** Switching a branch back to contents you approved
   asks nothing, and approving one worktree never revokes another.
 - Removing a file asks nothing, and neither does a `chmod`: the contents are

@@ -199,9 +199,18 @@ fn summary(paths: &Paths, task: &Task, from: &str) -> Result<()> {
         ),
         None => format!("none (no {}/{})", manifest::DIR, manifest::FILE),
     };
-    let trust = match trust::status(&paths.state, &task.dir)? {
+    let trust = match trust::status(&paths.state, task)? {
         trust::Status::NoDev => format!("n/a (no {}/ directory)", manifest::DIR),
-        trust::Status::Trusted(_) => "ok".to_string(),
+        trust::Status::Trusted { inherited, .. } if !inherited.is_empty() => {
+            let from: std::collections::BTreeSet<_> =
+                inherited.iter().map(|i| i.from.as_str()).collect();
+            let from: Vec<_> = from
+                .into_iter()
+                .map(|slug| format!("{}/{slug}", task.project.name))
+                .collect();
+            format!("ok (same as approved in {})", from.join(", "))
+        }
+        trust::Status::Trusted { .. } => "ok".to_string(),
         trust::Status::Untrusted { changes, .. } => format!(
             "untrusted ({}); review {}/ then `{}`",
             changes.join(", "),
