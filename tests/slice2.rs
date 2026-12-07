@@ -660,7 +660,7 @@ fn url_reports_one_task_or_every_preview() {
 }
 
 #[test]
-fn secrets_come_from_the_users_config_and_seed_once() {
+fn secrets_come_from_the_users_config_and_ask_once() {
     let f = Fixture::new();
     let files = compose_files(23910);
     f.project_with("alpha", &as_refs(&files));
@@ -681,7 +681,7 @@ fn secrets_come_from_the_users_config_and_seed_once() {
         .args(["up", "alpha", "t1"])
         .assert()
         .failure()
-        .stderr(contains("GH_TOKEN  from env:FIXTURE_TOKEN").and(contains("needs a yes")));
+        .stderr(contains("GH_TOKEN  from env:FIXTURE_TOKEN").and(contains("need a yes")));
     assert!(!t.join(".env").exists());
     f.cmd()
         .env("FIXTURE_TOKEN", "tok-1")
@@ -698,21 +698,25 @@ fn secrets_come_from_the_users_config_and_seed_once() {
         env.contains("GH_TOKEN=tok-1\n") && env.contains("OTHER=from-a-file\n"),
         "{env}"
     );
-    // never overwritten, and later tasks seed silently
+    // what offshoot seeded follows its source; later tasks seed silently
     f.cmd()
         .env("FIXTURE_TOKEN", "tok-2")
         .args(["up", "alpha", "t1"])
         .assert()
         .success()
-        .stderr(contains("seeded").not());
-    assert!(f.read(&t.join(".env")).contains("GH_TOKEN=tok-1\n"));
+        .stderr(
+            contains("seeded")
+                .not()
+                .and(contains("updated GH_TOKEN in .env: its source changed")),
+        );
+    assert!(f.read(&t.join(".env")).contains("GH_TOKEN=tok-2\n"));
     f.trusted_task("alpha", "t2");
     f.cmd()
         .env("FIXTURE_TOKEN", "tok-2")
         .args(["up", "alpha", "t2"])
         .assert()
         .success()
-        .stderr(contains("needs a yes").not());
+        .stderr(contains("need a yes").not());
     assert!(f
         .read(&f.root.join("alpha/t2/.env"))
         .contains("GH_TOKEN=tok-2\n"));

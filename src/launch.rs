@@ -129,6 +129,13 @@ pub fn spawn_worker(task: &Task, action: &[&str]) -> Result<u32> {
         .stdout(out)
         .stderr(err)
         .current_dir(&task.dir);
+    // a relative override was relative to where it was typed, not to the
+    // worktree the worker runs in
+    for name in ["DEV_SRC", "DEV_STATE", "DEV_CONFIG"] {
+        if let Some(Ok(abs)) = std::env::var_os(name).map(std::path::absolute) {
+            cmd.env(name, abs);
+        }
+    }
     // SAFETY: setsid in the child only; nothing else runs before exec.
     unsafe {
         cmd.pre_exec(|| {

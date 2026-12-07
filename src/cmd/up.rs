@@ -17,8 +17,7 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: UpArgs) -> Result<()> {
     let prepared = stack::prepare(paths, &task)?;
     // said here, in the foreground, and not only in the worker's log
     crate::carry::validate(paths)?;
-    let seeds = secrets::resolve(paths, &task.project.name)?;
-    secrets::confirm_first(paths, &task.project.name, &seeds)?;
+    confirm_secrets(paths, &task)?;
     router::publish(paths)?;
     let pid = match launch::in_progress(&task.dir) {
         Some(pid) => {
@@ -55,8 +54,7 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: UpArgs) -> Result<()> {
 /// Bring a task's stack up and wait for it: what a verb that needs the
 /// stack running does for one that `sleep` stopped.
 pub fn launch_and_wait(paths: &Paths, task: &Task) -> Result<()> {
-    let seeds = secrets::resolve(paths, &task.project.name)?;
-    secrets::confirm_first(paths, &task.project.name, &seeds)?;
+    confirm_secrets(paths, task)?;
     router::publish(paths)?;
     if launch::in_progress(&task.dir).is_none() {
         launch::spawn_worker(task, &["up"])?;
@@ -69,6 +67,14 @@ pub fn launch_and_wait(paths: &Paths, task: &Task) -> Result<()> {
         ),
         launch::Outcome::Quit => bail!("{} is still coming up", task.label()),
     }
+}
+
+/// Every secret is readable, and the first time for this project the user
+/// said yes to seeding them.
+fn confirm_secrets(paths: &Paths, task: &Task) -> Result<()> {
+    let seeds = secrets::resolve(paths, &task.project.name)?;
+    let declared: Vec<secrets::Secret> = seeds.into_iter().map(|s| s.secret).collect();
+    secrets::confirm_first(paths, &task.project.name, &declared)
 }
 
 /// The block every helper ended with. The url goes to whoever reviews the

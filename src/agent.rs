@@ -1,7 +1,10 @@
 //! The coding agent: whatever command the user configured, run where the
 //! toolchain is. `claude` is only the example. An `[agent]` block in user
-//! config carries `command`, `mounts`, `env`, `carry` and `install`;
-//! presets for Claude Code and Codex make the common case one line.
+//! config carries `command`, `args`, `mounts`, `env`, `carry`, `install` and
+//! `sessions`; presets for Claude Code and Codex make the common case one
+//! line. `[projects.<name>.agent]` takes the same keys for one project's
+//! tasks, on top of `[agent]`: see `resolve` for how the two combine, and
+//! `for_project`, the one way any verb gets the agent for a task.
 //!
 //! Carry-in: for agents distributed as a single native binary, the host's
 //! copy is carried into the container on entry, version-stamped, installed
@@ -31,6 +34,9 @@ pub struct AgentConfig {
     /// A program and its arguments: a list, or a string split as a shell
     /// would (the two forms compose's `command` takes).
     pub command: Option<CommandLine>,
+    /// Arguments after the command's own and before what the user typed.
+    #[serde(default)]
+    pub args: Vec<String>,
     /// Host paths mounted at the same path in the container; `:ro` allowed.
     pub mounts: Option<Vec<String>>,
     #[serde(default)]
@@ -52,16 +58,16 @@ pub enum CommandLine {
 }
 
 impl CommandLine {
-    /// `(program, arguments)`.
-    fn split(&self) -> Result<(String, Vec<String>)> {
+    /// `(program, arguments)`; `table` names where it was written.
+    fn split(&self, table: &str) -> Result<(String, Vec<String>)> {
         let mut words = match self {
             CommandLine::Line(line) => {
-                shell_words::split(line).with_context(|| format!("[agent] command = {line:?}"))?
+                shell_words::split(line).with_context(|| format!("{table} command = {line:?}"))?
             }
             CommandLine::Words(words) => words.clone(),
         };
         if words.first().is_none_or(|w| w.is_empty()) {
-            bail!("[agent] command names no program");
+            bail!("{table} command names no program");
         }
         let program = words.remove(0);
         Ok((program, words))
@@ -127,8 +133,35 @@ pub fn host_tz() -> Option<String> {
     text.split_once("zoneinfo/").map(|(_, z)| z.to_string())
 }
 
-pub fn resolve(config: &AgentConfig) -> Result<Agent> {
-    let preset = match config.preset.as_deref() {
+/// The agent a project's tasks run: `[agent]`, with the project's
+/// `[projects.<name>.agent]` on top. Every verb that needs the agent for a
+/// task asks here, so the one that runs, the session folder the override
+/// mounts and the clock `sleep` reads all agree.
+pub fn for_project(paths: &Paths, project: &str) -> Result<Agent> {
+    configured(paths, project)?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "no agent configured: set [agent] preset = \"claude\" (or \"codex\"), or \
+             command = \"…\", in your config"
+        )
+    })
+}
+
+/// `for_project`, but `None` when neither layer names an agent: what a
+/// verb that only looks at the agent's traces needs, since "none" is an
+/// answer there and a configuration that does not resolve is not.
+pub fn configured(paths: &Paths, project: &str) -> Result<Option<Agent>> {
+    let shared = &paths.user.agent;
+    let own = paths.project_config(project).agent;
+    if [&shared.preset, &own.preset].iter().all(|p| p.is_none())
+        && [&shared.command, &own.command].iter().all(|c| c.is_none())
+    {
+        return Ok(None);
+    }
+    resolve(shared, project, &own).map(Some)
+}
+
+fn preset(name: Option<&str>, table: &str) -> Result<Option<Agent>> {
+    Ok(match name {
         None => None,
         Some("claude") => Some(claude_preset()),
         Some("codex") => Some(Agent {
@@ -141,37 +174,86 @@ pub fn resolve(config: &AgentConfig) -> Result<Agent> {
             // codex files sessions by date, not by directory
             sessions: None,
         }),
-        Some(other) => bail!("[agent] preset = {other:?}; one of claude, codex"),
+        Some(other) => bail!("{table} preset = {other:?}; one of claude, codex"),
+    })
+}
+
+/// The shared `[agent]` and a project's own on top. A key the project sets
+/// replaces the shared one (`preset`, `carry`, `install`, `sessions`), except
+/// that `env` is merged with the project's winning and `mounts` and `args`
+/// are added to the shared ones. A project's `command` replaces the shared
+/// command and the shared `args` with it, so a project can start from
+/// nothing. A preset fills in whatever neither layer set.
+pub fn resolve(shared: &AgentConfig, project: &str, own: &AgentConfig) -> Result<Agent> {
+    let own_table = format!("[projects.{project}.agent]");
+    let preset = match &own.preset {
+        Some(name) => preset(Some(name), &own_table)?,
+        None => preset(shared.preset.as_deref(), "[agent]")?,
     };
-    let (command, args) = match (&config.command, &preset) {
-        (Some(line), _) => line.split()?,
-        (None, Some(preset)) => (preset.command.clone(), preset.args.clone()),
-        (None, None) => bail!("no agent configured: set [agent] preset = \"claude\" (or \"codex\"), or command = \"…\", in your config"),
+    let (command, mut args) = match (&own.command, &shared.command, &preset) {
+        (Some(line), _, _) => line.split(&own_table)?,
+        (None, Some(line), _) => {
+            let (command, mut args) = line.split("[agent]")?;
+            args.extend(shared.args.iter().cloned());
+            (command, args)
+        }
+        (None, None, Some(preset)) => {
+            let mut args = preset.args.clone();
+            args.extend(shared.args.iter().cloned());
+            (preset.command.clone(), args)
+        }
+        (None, None, None) => bail!(
+            "no agent configured: set [agent] preset = \"claude\" (or \"codex\"), or \
+             command = \"…\", in your config"
+        ),
     };
+    args.extend(own.args.iter().cloned());
     let mut env = preset.as_ref().map(|p| p.env.clone()).unwrap_or_default();
-    env.extend(config.env.clone());
+    env.extend(shared.env.clone());
+    env.extend(own.env.clone());
+    let mut mounts = shared
+        .mounts
+        .clone()
+        .or_else(|| preset.as_ref().map(|p| p.mounts.clone()))
+        .unwrap_or_default();
+    mounts.extend(own.mounts.iter().flatten().cloned());
     Ok(Agent {
+        mounts: one_per_path(mounts),
         command,
         args,
-        mounts: config
-            .mounts
-            .clone()
-            .or_else(|| preset.as_ref().map(|p| p.mounts.clone()))
-            .unwrap_or_default(),
         env,
-        carry: config
+        carry: own
             .carry
+            .or(shared.carry)
             .or(preset.as_ref().map(|p| p.carry))
             .unwrap_or(false),
-        install: config
+        install: own
             .install
             .clone()
+            .or_else(|| shared.install.clone())
             .or_else(|| preset.as_ref().and_then(|p| p.install.clone())),
-        sessions: config
+        sessions: own
             .sessions
             .clone()
+            .or_else(|| shared.sessions.clone())
             .or_else(|| preset.as_ref().and_then(|p| p.sessions.clone())),
     })
+}
+
+/// At most one mount per path: a runtime refuses a service that mounts one
+/// path twice. A later entry replaces an earlier one for the same path, its
+/// `:ro` or not included, so a project's mount wins over a shared one, as
+/// every project key does.
+fn one_per_path(mounts: Vec<String>) -> Vec<String> {
+    let path = |m: &str| expand_tilde(m.strip_suffix(":ro").unwrap_or(m));
+    let mut out: Vec<String> = Vec::new();
+    for m in mounts {
+        match out.iter().position(|o| path(o) == path(&m)) {
+            Some(i) => out[i] = m,
+            None => out.push(m),
+        }
+    }
+    out
 }
 
 /// The agent's session folder for work done in `cwd`. A template without
@@ -372,6 +454,67 @@ pub fn carry_self(paths: &Paths) -> Result<()> {
     crate::carry::retire(&dir, crate::ui::BIN);
     crate::carry::install_file(&crate::carry::native_dir(&dir), crate::ui::BIN, &exe, &want)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+
+    fn config(text: &str) -> AgentConfig {
+        toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn a_project_adds_to_the_shared_agent_and_wins_where_both_say() {
+        let shared = config(
+            "command = \"agent --fast\"\nargs = [\"--shared\"]\nmounts = [\"/a\"]\n\
+             env = { A = \"shared\", B = \"shared\" }\ninstall = \"get-agent\"\n",
+        );
+        let own = config(
+            "args = [\"--mine\", \"x\"]\nmounts = [\"/b:ro\"]\nenv = { B = \"mine\" }\ncarry = true\n",
+        );
+        let a = resolve(&shared, "alpha", &own).unwrap();
+        assert_eq!(a.command, "agent");
+        assert_eq!(a.args, ["--fast", "--shared", "--mine", "x"]);
+        assert_eq!(a.mounts, ["/a", "/b:ro"]);
+        assert_eq!(a.env["A"], "shared");
+        assert_eq!(a.env["B"], "mine");
+        assert!(a.carry);
+        assert_eq!(a.install.as_deref(), Some("get-agent"));
+        // nothing of the project's when there is none
+        let a = resolve(&shared, "beta", &AgentConfig::default()).unwrap();
+        assert_eq!(a.args, ["--fast", "--shared"]);
+        assert_eq!(a.mounts, ["/a"]);
+        assert_eq!(a.env["B"], "shared");
+    }
+
+    #[test]
+    fn a_projects_command_starts_from_nothing_but_its_own_args() {
+        let shared = config("command = \"agent --fast\"\nargs = [\"--shared\"]\n");
+        let own = config("command = [\"other\", \"--own\"]\nargs = [\"--more\"]\n");
+        let a = resolve(&shared, "alpha", &own).unwrap();
+        assert_eq!(a.command, "other");
+        assert_eq!(a.args, ["--own", "--more"]);
+    }
+
+    #[test]
+    fn a_presets_mounts_are_the_base_a_project_adds_to() {
+        let shared = config("preset = \"codex\"\n");
+        let own = config("mounts = [\"~/.alpha\"]\n");
+        let a = resolve(&shared, "alpha", &own).unwrap();
+        assert_eq!(a.command, "codex");
+        assert_eq!(a.mounts, ["~/.codex", "~/.gitconfig:ro", "~/.alpha"]);
+        // a project's mount of a path the preset already mounts replaces it
+        let own = config("mounts = [\"~/.gitconfig\"]\n");
+        let a = resolve(&shared, "alpha", &own).unwrap();
+        assert_eq!(a.mounts, ["~/.codex", "~/.gitconfig"]);
+        // a project may pick another preset; its table is named when it is wrong
+        let err = resolve(&shared, "alpha", &config("preset = \"nope\"\n")).unwrap_err();
+        assert!(
+            err.to_string().contains("[projects.alpha.agent] preset"),
+            "{err}"
+        );
+    }
 }
 
 #[cfg(test)]

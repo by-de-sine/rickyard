@@ -1,6 +1,9 @@
-//! `KEY=VALUE` env files. `upsert` rewrites only the keys the tool owns,
+//! `KEY=VALUE` env files. `upsert` rewrites only the keys it is given,
 //! through a temp file beside the target, `0600`, atomic rename; everything
-//! else in the file, comments and order included, is left as it was.
+//! else in the file, comments and order included, is left as it was. Which
+//! keys those are is the caller's decision: the ports and settings the tool
+//! owns, and the secrets it seeded and may update (see `secrets::seed`,
+//! which never overwrites what the tool did not write).
 
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
@@ -33,11 +36,10 @@ fn parse_line(line: &str) -> Option<(&str, String)> {
     Some((k, unquote(v.trim())))
 }
 
-/// Write `entries` into `path`. With `only_absent`, a key that already has a
-/// value keeps it (seed once, never overwrite); a key present but empty, the
-/// placeholder a template ships, counts as absent. Returns the keys written.
-/// A file that exists but cannot be read is an error, never a rewrite.
-pub fn upsert(path: &Path, entries: &[(String, String)], only_absent: bool) -> Result<Vec<String>> {
+/// Write `entries` into `path`. Returns the keys written: those that were
+/// missing or held something else. A file that exists but cannot be read is
+/// an error, never a rewrite.
+pub fn upsert(path: &Path, entries: &[(String, String)]) -> Result<Vec<String>> {
     let existing = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -62,7 +64,6 @@ pub fn upsert(path: &Path, entries: &[(String, String)], only_absent: bool) -> R
         // the last assignment is the one that counts
         let current = at.last().and_then(|&i| parse_line(&lines[i])).map(|p| p.1);
         match current {
-            Some(old) if only_absent && !old.is_empty() => {}
             Some(old) if &old == value && at.len() == 1 => {}
             Some(_) => {
                 lines[at[0]] = format!("{key}={}", quote(value));
@@ -182,7 +183,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".env");
         std::fs::write(&path, "PORT=1\nKEEP=k\nPORT=2\n").unwrap();
-        upsert(&path, &[("PORT".into(), "3".into())], false).unwrap();
+        upsert(&path, &[("PORT".into(), "3".into())]).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "PORT=3\nKEEP=k\n");
         let awkward = "it's `id`";
         assert_eq!(quote(awkward), "\"it's \\`id\\`\"");
@@ -197,23 +198,21 @@ mod tests {
         let written = upsert(
             &path,
             &[("B".into(), "changed".into()), ("D".into(), "new".into())],
-            false,
         )
         .unwrap();
         assert_eq!(written, vec!["B", "D"]);
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text, "# keep me\nA=1\nB=changed\nC=3\nD=new\n");
-        let written = upsert(&path, &[("A".into(), "9".into())], true).unwrap();
-        assert!(written.is_empty());
-        assert_eq!(read(&path)["A"], "1");
-        assert_eq!(read(&path)["B"], "changed");
+        assert!(upsert(&path, &[("A".into(), "1".into())])
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
     fn values_with_spaces_are_quoted_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".env");
-        upsert(&path, &[("X".into(), "a b".into())], false).unwrap();
+        upsert(&path, &[("X".into(), "a b".into())]).unwrap();
         assert_eq!(read(&path)["X"], "a b");
     }
 
@@ -234,7 +233,7 @@ mod tests {
             .enumerate()
             .map(|(i, v)| (format!("K{i}"), v.to_string()))
             .collect();
-        upsert(&path, &entries, false).unwrap();
+        upsert(&path, &entries).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.lines().count(), values.len(), "{text}");
         // nothing compose would interpolate: `$` only inside single quotes or escaped
@@ -244,28 +243,7 @@ mod tests {
             assert_eq!(&back[k], v, "{text}");
         }
         // unchanged values are not rewritten
-        assert!(upsert(&path, &entries, false).unwrap().is_empty());
-    }
-
-    #[test]
-    fn an_empty_placeholder_counts_as_absent_when_seeding() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".env");
-        std::fs::write(&path, "TOKEN=\nSET=mine\n").unwrap();
-        let written = upsert(
-            &path,
-            &[
-                ("TOKEN".into(), "t".into()),
-                ("SET".into(), "theirs".into()),
-            ],
-            true,
-        )
-        .unwrap();
-        assert_eq!(written, vec!["TOKEN"]);
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "TOKEN=t\nSET=mine\n"
-        );
+        assert!(upsert(&path, &entries).unwrap().is_empty());
     }
 
     #[test]
@@ -273,7 +251,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".env");
         std::fs::write(&path, b"KEEP=1\n\xff\xfe\n").unwrap();
-        assert!(upsert(&path, &[("A".into(), "1".into())], false).is_err());
+        assert!(upsert(&path, &[("A".into(), "1".into())]).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"KEEP=1\n\xff\xfe\n");
     }
 }

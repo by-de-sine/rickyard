@@ -135,10 +135,11 @@ fn newest_edit(worktree: &Path) -> Option<u64> {
 /// When the task was last used, and which signal said so. An error when a
 /// signal that exists could not be read: the caller keeps such a stack.
 fn last_use(paths: &Paths, task: &Task) -> std::io::Result<Option<(u64, &'static str)>> {
-    let agent = match crate::agent::resolve(&paths.user.agent)
-        .ok()
-        .and_then(|a| crate::agent::sessions_dir(&a, &task.dir))
-    {
+    // an agent that is configured but does not resolve cannot say when it
+    // was last used, which is not the same as "never": keep the stack
+    let agent = crate::agent::configured(paths, &task.project.name)
+        .map_err(|e| std::io::Error::other(format!("{e:#}")))?;
+    let agent = match agent.and_then(|a| crate::agent::sessions_dir(&a, &task.dir)) {
         Some(dir) => newest_under(&dir, 3)?,
         None => None,
     };

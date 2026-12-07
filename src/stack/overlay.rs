@@ -61,18 +61,19 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
         }
     }
     // the agent's config and credentials, at their host paths, and the carry dir
-    if let Ok(agent) = crate::agent::resolve(&paths.user.agent) {
-        for m in crate::agent::mounts(&agent) {
+    let agent = crate::agent::for_project(paths, &p.task.project.name);
+    if let Ok(agent) = &agent {
+        for m in crate::agent::mounts(agent) {
             let ro = if m.ro { ":ro" } else { "" };
             volumes.push(format!("{}:{}{ro}", m.host.display(), m.container));
         }
     }
     // the task's own folder of agent sessions, where the agent looks for
     // this working directory's: one per task instead of one for all of them
-    if let Ok(agent) = crate::agent::resolve(&paths.user.agent) {
+    if let Ok(agent) = &agent {
         if let (Some(host), Some(inside)) = (
-            crate::agent::sessions_dir(&agent, &p.task.dir),
-            crate::agent::sessions_dir(&agent, std::path::Path::new(&p.manifest.stack.workdir)),
+            crate::agent::sessions_dir(agent, &p.task.dir),
+            crate::agent::sessions_dir(agent, std::path::Path::new(&p.manifest.stack.workdir)),
         ) {
             if host != inside {
                 std::fs::create_dir_all(&host)
@@ -82,14 +83,18 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
         }
     }
     // the user's carry list: what is mounted rather than copied
-    volumes.extend(crate::carry::mounts(paths)?);
-    let carry = crate::agent::carry_dir(paths);
-    std::fs::create_dir_all(&carry)?;
-    volumes.push(format!(
-        "{}:{}:ro",
-        carry.display(),
-        crate::agent::CARRY_MOUNT
-    ));
+    volumes.extend(crate::carry::mounts(paths, &p.task.project.name)?);
+    // the carry directory every project shares, and this project's own
+    for (dir, inside) in [
+        (crate::agent::carry_dir(paths), crate::agent::CARRY_MOUNT),
+        (
+            crate::carry::project_dir(paths, &p.task.project.name),
+            crate::carry::PROJECT_CARRY_MOUNT,
+        ),
+    ] {
+        std::fs::create_dir_all(&dir)?;
+        volumes.push(format!("{}:{inside}:ro", dir.display()));
+    }
     app_lines.push("    volumes:".to_string());
     for v in &volumes {
         // a JSON string is a YAML one; `$$` is compose's literal dollar

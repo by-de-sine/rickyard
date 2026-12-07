@@ -1,11 +1,11 @@
 //! Where things live and what the user chose: the project root, the state
-//! directory, the runtime, the router, per-project secrets. Each path has an
+//! directory, the runtime, the router, secrets. Each path has an
 //! environment override (`DEV_SRC`, `DEV_CONFIG`, `DEV_STATE`, `DEV_STACKS`)
 //! because the integration tests build throwaway roots, and because a
 //! shared box may want them somewhere unusual.
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -53,6 +53,31 @@ pub struct UserConfig {
     /// `[carry.<name>]`: what of yours goes into every task's container.
     #[serde(default)]
     pub carry: BTreeMap<String, crate::carry::Entry>,
+    /// `[secrets]`: secret name -> source, for every project's tasks. A
+    /// project's own table replaces a name it shares with this one.
+    #[serde(default)]
+    pub secrets: BTreeMap<String, String>,
+}
+
+/// Which of the two layers a setting came from. The shared layer is the
+/// top-level tables, for every project's tasks; the project layer is
+/// `[projects.<name>]`, for one project's tasks, on top of the shared one
+/// and winning where a name is in both. Nothing in one project's layer
+/// reaches another project's task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layer {
+    Shared,
+    Project,
+}
+
+impl Layer {
+    pub fn word(self) -> &'static str {
+        match self {
+            Layer::Shared => "shared",
+            Layer::Project => "project",
+        }
+    }
 }
 
 /// The forge, as a bare word or as a table:
@@ -207,8 +232,9 @@ pub struct ShareConfig {
 
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct ProjectConfig {
-    /// Secret name -> source (`env:NAME` or `file:<name-or-path>`). Only
-    /// names listed here are ever read; the environment is never scanned.
+    /// Secret name -> source (`env:NAME` or `file:<name-or-path>`), on top
+    /// of the shared `[secrets]`. Only names listed in config or stored with
+    /// `secret set` are ever read; the environment is never scanned.
     #[serde(default)]
     pub secrets: BTreeMap<String, String>,
     /// Compose files of yours, merged after the project's own and the
@@ -217,6 +243,14 @@ pub struct ProjectConfig {
     /// the config directory work. They are your files, so no trust approval.
     #[serde(default)]
     pub compose: Vec<String>,
+    /// `[projects.<name>.agent]`: the same keys as `[agent]`, on top of it
+    /// for this project's tasks (see `agent::resolve`).
+    #[serde(default)]
+    pub agent: crate::agent::AgentConfig,
+    /// `[projects.<name>.carry.<entry>]`: the same shape as `[carry.<entry>]`,
+    /// for this project's tasks only, replacing a shared entry of the same name.
+    #[serde(default)]
+    pub carry: BTreeMap<String, crate::carry::Entry>,
 }
 
 pub fn load() -> Result<Paths> {
@@ -257,10 +291,13 @@ pub fn load() -> Result<Paths> {
     // `git -C` and hooks run elsewhere, so a relative override is pinned here
     let root = std::path::absolute(&root).context("resolving the project root")?;
     let state = std::path::absolute(&state).context("resolving the state directory")?;
-    let config_dir = config_file
-        .parent()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    // and a relative DEV_CONFIG would leave every path made from its
+    // directory relative, where a container mount target must be absolute
+    let config_dir = match config_file.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let config_dir = std::path::absolute(&config_dir).context("resolving the config directory")?;
     Ok(Paths {
         root,
         state,

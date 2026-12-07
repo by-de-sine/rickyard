@@ -68,8 +68,10 @@ requests.
 | `reap [--list] [--yes] [--expired\|--destroy] [--empty-after days] [<project>] [<task>]` | put finished tasks away: stop the stack and shelve; nothing is deleted unless `--expired` or `--destroy` says so |
 | `unreap [<project>] [<task>]` | take a shelved task back |
 | `trust [<project>] [<task>] [--check]` | approve a worktree's `.dev/` and compose files to execute |
+| `secret set [--shared \| <project>] <NAME>` / `secret ls [<project>]` / `secret rm [--shared \| <project>] <NAME>` | store a secret without editing config (the value from stdin, or a prompt that does not echo), list what a project's tasks get and how each task holds it, remove a stored one; never prints a value |
 | `sleep [--apply] [--json] [--idlest] [--idle-hours h]` | stop the stacks nobody has used for a while; nothing is deleted, and `up`, `sh` or `agent` brings one back |
 | `doctor [--fix [--yes]] [--no-fetch]` | sweep for what `reap` does not take: stale work, stray files, orphaned routes and stacks, dangling images and volumes, merged branches; then your own checks |
+| `env [<project>] [<task>] [--json]` | what of yours enters a task, and from where: its secrets (layer, source, how its env file holds each), carry list, agent (command, arguments, variable names, mounts) and your compose files; never a value |
 | `which [<project>] [<task>]` | print `<project> <slug>` for the task the names (or the directory you stand in) mean, for scripts |
 | `sync` | regenerate the router's config from the route records and reload it (after a boot, or a record edited by hand) |
 | `share <file.html> [name] [--dir d]` | bundle a page and what it loads into one self-contained HTML file |
@@ -227,7 +229,8 @@ rootless podman, `user:` on docker for Linux, nothing on Docker Desktop),
 loopback-only publishing of `[ports]` entries that name a `container` port,
 the `.bare` mount at the same absolute path so a worktree's `.git` file
 resolves inside, the manifest's extra mounts, the agent's mounts, and the
-carry directory. Nothing for the user to write, and nothing that drifts.
+carry directories (the shared one and the project's own). Nothing for the
+user to write, and nothing that drifts.
 
 ### Watching a stack come up
 
@@ -250,7 +253,13 @@ Docker); anything else names `up`. Exec gets `-it` only when there is a
 terminal and `-i` alone otherwise, so `offshoot sh 404 -- make test > out.txt`
 and `offshoot sh 404 -- psql < dump.sql` both work. One exception to "names
 `up`": a stack that `sleep` stopped is woken first, since nobody asked for it
-to be down.
+to be down. Variables reach the session as a bare `-e NAME`, with the value
+in the environment of the `docker` or `podman` client, which fills it in, so
+no value is on a command line the host's process list shows. (Names the
+client reads for itself, `HOME`, `PATH`, `XDG_*`, `DOCKER_*`, `CONTAINER_*`,
+`CONTAINERS_*`, `PODMAN_*` and the like, go as `-e NAME=value`, since setting
+them would move the client's own config or change how it talks to its
+daemon.)
 
 ### Previews
 
@@ -297,24 +306,111 @@ machine (resource ceilings, credential mounts, anything another contributor
 should not inherit) goes in a compose file of yours, named in
 `[projects.<name>] compose` in your config. It is merged after the project's
 files and the generated override, and is not covered by trust, since it is
-yours.
+yours. The same goes for what you bring to a project's tasks: your secrets,
+the tools and logins you carry in, how your agent runs there. Those live in
+your config, by project (next section), never in the project's repository.
+
+### Shared and per-project settings
+
+What is yours comes in two layers. **Shared** is what every project's tasks
+get: the top-level `[secrets]`, `[carry.*]` and `[agent]` tables.
+**Per-project** is what one project's tasks get, the same tables under
+`[projects.<name>]`, added on top and winning where a name is in both.
+Nothing declared for one project ever enters another's task. A knowledge
+base every project uses is shared; the error tracker one client uses is
+that project's. `offshoot env [<project>] [<task>]` says, for one task,
+what enters it from each layer and from where, without a value (`--json`
+for a script: `format: 1`, fields only ever added, like `ls --json`).
+
+**An example, with Claude Code as the agent.** Your notes server is one
+every project's sessions should have, so it is registered with the agent
+itself (`claude mcp add --scope user …`) and offshoot has nothing to do with
+it. One client's issue tracker is for that project's sessions alone: its
+server is described in a file of yours, its token is a secret of that
+project's, and that project's agent is told to load the file.
+
+```toml
+[projects.iag.secrets]
+TRACKER_TOKEN = "file:iag/TRACKER_TOKEN"    # or: offshoot secret set iag TRACKER_TOKEN
+
+[projects.iag.carry.tracker-mcp]
+source = "~/.config/offshoot/mcp/iag.json"  # yours, not the project's
+dest   = "~/.config/offshoot/mcp/iag.json"  # the same path in the container (the agent's HOME is yours)
+
+[projects.iag.agent]
+args = ["--mcp-config=/home/you/.config/offshoot/mcp/iag.json"]
+```
+
+```json
+{ "mcpServers": { "tracker": {
+    "type": "http", "url": "https://tracker.example.com/mcp",
+    "headers": { "Authorization": "Bearer ${TRACKER_TOKEN}" } } } }
+```
+
+Claude Code expands `${TRACKER_TOKEN}` from the session's environment,
+where `agent` has put iag's secrets; another project's session has neither
+the variable, the file nor the argument. Two details of the argument:
+`--mcp-config` takes several values, so in the form `--mcp-config <file>` a
+prompt typed after it would be read as a second file, while the `=` form
+takes exactly one; and no shell is involved, so `~` is not expanded and the
+path is written whole. A project that must see nothing shared adds
+`--strict-mcp-config`, which loads only the `--mcp-config` servers (as of
+Claude Code 2.1.337 that leaves out the claude.ai connectors too). A server login
+made through OAuth is kept for the whole config directory, not per
+project, so a token in a header, as here, is how to keep one to a project.
 
 ### Secrets
 
 Secret names and sources are the user's, never the manifest's:
 
 ```toml
-[projects.iag.secrets]
+[secrets]                             # every project's tasks
+NOTES_TOKEN = "env:MY_NOTES_TOKEN"
+
+[projects.iag.secrets]                # iag's tasks only; a name also in [secrets] is replaced
 GH_TOKEN = "env:MY_GH_TOKEN"
 ROLLBAR_TOKEN = "file:rollbar"        # <config>/secrets/rollbar, or an absolute path
 ```
 
-Only names listed there are ever read; the ambient environment is never
-scanned. They are seeded into a task's env file once and never overwritten
-(a key the template ships empty, `GH_TOKEN=`, counts as not there yet).
-The first seed into a project prints each name and its source and asks once;
-later tasks seed silently. A manifest may say `[needs] env = ["GH_TOKEN"]`
-so the tool can say "this project wants GH_TOKEN and you have not provided
+Or, with no config line, `offshoot secret set iag GH_TOKEN` (`--shared`
+for every project's) reads the value from stdin, or from a prompt that does
+not echo, never from an argument, and stores it as
+`<config>/secrets/iag/GH_TOKEN` (`_shared/` for the shared layer), `0600`
+in `0700` directories. A file there named like a variable (capitals,
+digits, underscores) is a secret of that layer as if a line said
+`GH_TOKEN = "file:iag/GH_TOKEN"`; a file of any other name is left for a
+config line to point at. Within a layer a config line wins over a stored
+value of the same name, and `set` says so. With no project named, `set`
+and `rm` mean the one you stand in. `secret ls [<project>]` lists each
+secret a project's tasks get, its layer and source, and per task whether
+its env file holds it as `seeded`, `stale` (the source changed; the next
+`up` updates it), `hand-edited` or `not seeded`. `secret rm` removes a
+stored value; env files keep what was seeded, since offshoot never removes
+a key from one.
+
+Only names in your config or in offshoot's own secrets directory are ever
+read; the ambient environment is never scanned. A secret reaches a task two
+ways.
+
+`up` seeds it into the task's env file, for the compose services that
+forward it (a key the template ships empty, `GH_TOKEN=`, counts as not
+there yet). It never overwrites what offshoot did not write: it keeps a
+hash of each value it seeded, per task, so on a later `up` a key that still
+holds that value and whose source has changed is updated and named, while a
+key edited by hand is kept and named once. A key from before there was such
+a record that already holds the source's value is taken as offshoot's. The
+record outlives `down --destroy`, as the worktree does, and goes when
+`reap` deletes the task.
+
+`sh` and `agent` read it fresh from its source and set it in the session's
+environment, in the container or on the host, so a project with no stack
+gets it too and a rotated token reaches the next session at once. A source
+that cannot be read is named and the session still starts.
+
+The first time a project's secrets go anywhere, by whichever verb, each
+name, its source and its layer is printed and you are asked once; after
+that they go silently. A manifest may say `[needs] env = ["GH_TOKEN"]` so
+the tool can say "this project wants GH_TOKEN and you have not provided
 one", but a declaration reads nothing. A team member brings a token however
 they like.
 
@@ -324,6 +420,7 @@ they like.
 [agent]
 preset = "claude"           # or "codex": fills in command, mounts, env, carry, install
 # command = "claude --model opus"  # or ["claude", "--model", "opus"]
+# args    = ["--verbose"]          # after the command's own, before what you type
 # mounts  = ["~/.claude", "~/.claude.json", "~/.gitconfig:ro"]   # at their host paths; the claude preset
 #                                  # drops ~/.claude.json (a file mount goes stale) and sets
 #                                  # CLAUDE_CONFIG_DIR when ~/.claude/.claude.json exists
@@ -334,7 +431,23 @@ preset = "claude"           # or "codex": fills in command, mounts, env, carry, 
 ```
 
 `command` is a program and its arguments, a list or a string split as a shell
-would, as in compose. What you type after the task follows them.
+would, as in compose. `args` follow them, and what you type after the task
+follows those.
+
+`[projects.<name>.agent]` takes the same keys for one project's tasks, on
+top of `[agent]`. A key it sets replaces the shared one, except that `env`
+is merged (the project's winning where both name a variable) and `mounts`
+and `args` are added to the shared ones; a project's mount of a path the
+shared list already mounts replaces that one, `:ro` or not, since a runtime
+refuses one path mounted twice. A project's `command` replaces the
+shared command and the shared `args` with it, so a project that must can
+start from nothing:
+
+```toml
+[projects.iag.agent]
+args  = ["--add-dir", "~/notes/iag"]   # after the shared command and args
+env   = { TRACKER_PROJECT = "iag" }
+```
 
 `agent` runs the command in the task's app container when the project runs
 a compose stack, on the host otherwise, and says which. Its config and
@@ -370,9 +483,11 @@ it runs, and share it.)
 
 ### The carry list
 
-What of yours goes into every task's container, beyond the agent: a review
+What of yours goes into a task's container, beyond the agent: a review
 CLI and its login, a browser CLI, a token. offshoot ships no entries; each
-is a table in your config.
+is a table in your config. `[carry.<name>]` goes into every project's
+tasks; `[projects.<project>.carry.<name>]`, the same shape, into one
+project's, and replaces a shared entry of the same name there.
 
 ```toml
 [carry.review]
@@ -391,18 +506,26 @@ mode   = "read-only"             # bind-mounted read-only (default mode: "copy")
 
 [carry.token]
 source = "env:MY_TOKEN"          # a host variable, as the variable `dest` (default: same name)
+
+[projects.iag.carry.review-login]  # iag's tasks get this login instead of the shared one
+source = "~/.review/iag.json"
+dest   = "~/.review/auth.json"
 ```
 
-An entry is exactly one of three things. `mode = "read-only"` bind-mounts
-the host path read-only at `dest` (default: the same path) in the generated
-override, so it arrives with the next `up`. `mode = "copy"` with a bare
-name is a tool: a file, or a whole directory, copied into the carry
-directory every container already has first on `PATH`, one copy for every
-task, refreshed on entry when the host's has changed and swapped in by
-rename; a native binary for another platform is skipped, as the agent's is.
-`mode = "copy"` with a path is a file written into the container on every
-`sh` and `agent`, with the mode it has on the host and owned by the
-session's user, so two tasks can each hold their own answer.
+An entry for a path is exactly one of three things (one whose source is
+`env:NAME` carries that host variable instead). `mode = "read-only"`
+bind-mounts the host path read-only at `dest` (default: the same path) in
+the generated override, so it arrives with the next `up`. `mode = "copy"`
+with a bare name is a tool: a file, or a whole directory, copied into the
+carry directory every container already has first on `PATH`, one copy for
+every task, refreshed on entry when the host's has changed and swapped in
+by rename; a native binary for another platform is skipped, as the agent's
+is. A project's own tools go in a directory of that project's, mounted only
+in its containers at `/opt/offshoot/carry-project` and ahead of the shared
+one on `PATH`; a tool its list stops naming is cleared from there on the
+next `sh` or `agent`. `mode = "copy"` with a path is a file written into the
+container on every `sh` and `agent`, with the mode it has on the host and
+owned by the session's user, so two tasks can each hold their own answer.
 
 `run` is a command run on the host for each task, with `DEV_PROJECT`,
 `DEV_SLUG`, `DEV_WORKTREE` and `DEV_CARRY_SOURCE` set and the worktree as
@@ -412,7 +535,8 @@ means "not for this task", which also removes what an earlier entry left.
 A carried file travels on stdin, never on a command line. Carrying never
 fails a session: an entry that cannot be carried is named in one line and
 the shell or the agent still starts. Nothing in the list is a secret store:
-a path or a variable name in your config, never a value.
+a path or a variable name in your config, never a value. A relative
+`source` is relative to the config directory, as a `file:` secret is.
 
 ## Lifecycle and reclaim
 
@@ -577,8 +701,9 @@ There is no sandbox. The approval is the boundary.
 
 ## Configuration
 
-`<config>/offshoot/config.toml` (`~/.config` on Linux, `~/Library/Application
-Support` on macOS):
+`<config>/config.toml`, where `<config>` is `~/.config/offshoot` on Linux and
+`~/Library/Application Support/offshoot` on macOS (`DEV_CONFIG` names the
+file instead; `<config>` is then the directory it is in):
 
 ```toml
 root    = "~/src"                 # where projects live
@@ -598,9 +723,15 @@ admin   = "localhost:2020"        # offshoot's Caddy, never one you share
 [ls]
 # annotate = "my-ledger note $DEV_PROJECT $DEV_SLUG"   # first stdout line -> a NOTE column
 
+[secrets]                         # every project's tasks: see "Secrets"
+# NOTES_TOKEN = "env:MY_NOTES_TOKEN"
+
 [projects.iag]
 # compose = ["iag.box.yml"]       # your own compose files, merged last: what is true of this machine
                                   # (memory ceilings, credential mounts), not of the project
+# [projects.iag.secrets]          # iag's own secrets, on top of [secrets]
+# [projects.iag.agent]            # iag's own agent settings, on top of [agent]: see "The agent"
+# [projects.iag.carry.<name>]     # iag's own carry entries, on top of [carry.*]
 
 [reap]
 # veto = "my-ledger holds $DEV_PROJECT $DEV_SLUG"       # non-zero keeps the row; also gets $DEV_LIFECYCLE
@@ -623,7 +754,7 @@ admin   = "localhost:2020"        # offshoot's Caddy, never one you share
 # provider = "auto"
 # gh = "with-my-token gh"
 
-# [carry.<name>]                                       # what of yours goes into every container: see "The carry list"
+# [carry.<name>]                                       # what of yours goes into every project's containers: see "The carry list"
 ```
 
 Environment overrides, inherited from the original tool name and all, which
@@ -678,13 +809,13 @@ liability in a team tool, so they are out, and each leaves a seam:
   machine's.
 - **Health checks of the machine** (power, monitoring, its other services).
   `[doctor] checks` runs yours and reports them; it ships none.
-- **A list of tools and logins to put in every container.** `[carry]` is the
-  mechanism; the entries are yours.
+- **A list of tools and logins to put in every container.** `[carry]` and
+  `[projects.<name>.carry]` are the mechanism; the entries are yours.
 - **Reading agent conversations.** Session folders are mounted, dated by
   modification time, and moved on delete. Nothing opens one.
 - **A per-owner token store and credential routing.** Replaced by the explicit
-  `[projects.<name>.secrets]` map in user config, and `[forge] gh` for a
-  wrapper that already does the routing.
+  `[secrets]` and `[projects.<name>.secrets]` maps in user config, and
+  `[forge] gh` for a wrapper that already does the routing.
 - **Per-project middles** (secret key generation, host lists, database
   version pins, service-specific refusals). Exactly what `.dev/hooks/` is
   for, in that project's own repository.

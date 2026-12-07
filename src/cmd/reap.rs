@@ -360,6 +360,9 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
     if dir.exists() {
         let _ = std::fs::remove_dir_all(dir);
     }
+    // what was seeded into the env file goes with it; `down --destroy` kept
+    // both, since the worktree outlives the stack
+    let _ = std::fs::remove_file(crate::secrets::record_path(paths, &row.project, &row.task));
     // the task is gone; a marker that will not go is harmless, and `task` clears it
     let _ = shelf_lock.take();
     Ok(())

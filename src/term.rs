@@ -77,3 +77,38 @@ pub fn poll_key(timeout_ms: i32) -> Option<u8> {
     };
     (r == 1).then_some(byte[0])
 }
+
+/// A line typed at the terminal with echo off, after `prompt` on stderr;
+/// echo comes back however this returns. `None` when stdin is no terminal.
+pub fn read_hidden(prompt: &str) -> Option<std::io::Result<String>> {
+    use std::io::{BufRead, Write};
+    if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    let mut orig: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: stdin is a terminal; termios is a plain C struct.
+    if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut orig) } != 0 {
+        return Some(Err(std::io::Error::last_os_error()));
+    }
+    struct Restore(libc::termios);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            // SAFETY: restoring the attributes read above.
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.0) };
+        }
+    }
+    let mut quiet = orig;
+    quiet.c_lflag &= !libc::ECHO;
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    // SAFETY: as above, with echo off.
+    if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &quiet) } != 0 {
+        return Some(Err(std::io::Error::last_os_error()));
+    }
+    let restore = Restore(orig);
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line);
+    drop(restore);
+    eprintln!();
+    Some(read.map(|_| line.trim_end_matches(['\n', '\r']).to_string()))
+}

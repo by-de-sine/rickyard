@@ -108,6 +108,24 @@ fn refuse_shared_name(paths: &Paths, task: &Task, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// `[projects.<name>] compose` from the user's config, resolved: `~` and
+/// paths relative to the config directory.
+pub fn user_compose_files(paths: &Paths, project: &str) -> Vec<PathBuf> {
+    paths
+        .project_config(project)
+        .compose
+        .iter()
+        .map(|f| {
+            let p = crate::config::expand_tilde(f);
+            if p.is_absolute() {
+                p
+            } else {
+                paths.config_dir.join(p)
+            }
+        })
+        .collect()
+}
+
 impl Prepared {
     /// Every hostname this stack would publish fits a DNS label and is
     /// nobody else's.
@@ -152,19 +170,7 @@ impl Prepared {
 
     /// `[projects.<name>] compose` from the user's config, resolved.
     pub fn user_compose_files(&self, paths: &Paths) -> Vec<PathBuf> {
-        paths
-            .project_config(&self.task.project.name)
-            .compose
-            .iter()
-            .map(|f| {
-                let p = crate::config::expand_tilde(f);
-                if p.is_absolute() {
-                    p
-                } else {
-                    paths.config_dir.join(p)
-                }
-            })
-            .collect()
+        user_compose_files(paths, &self.task.project.name)
     }
 
     /// The route record this stack publishes: preview first, then `[hosts]`.
@@ -240,7 +246,7 @@ impl Prepared {
             owned.push((k.clone(), self.expand(v, &alloc.ports)));
         }
         if !owned.is_empty() {
-            let written = envfile::upsert(&env_path, &owned, false)?;
+            let written = envfile::upsert(&env_path, &owned)?;
             if !written.is_empty() {
                 ui::step(format!(
                     "wrote {} into {}",
@@ -252,25 +258,23 @@ impl Prepared {
         // the claim is in the env file now, where a sibling's scan finds it
         drop(alloc.guard.take());
         let seeds = secrets::resolve(paths, &self.task.project.name)?;
-        if !seeds.is_empty() {
-            let entries: Vec<(String, String)> = seeds
-                .iter()
-                .map(|s| (s.name.clone(), s.value.clone()))
-                .collect();
-            let written = envfile::upsert(&env_path, &entries, true)?;
-            for s in &seeds {
-                if written.contains(&s.name) {
-                    ui::step(format!("seeded {} from {}", s.name, s.source));
-                }
-            }
-        }
+        secrets::seed(
+            paths,
+            &self.task.project.name,
+            &self.task.slug,
+            &env_path,
+            &self.manifest.env.file,
+            &seeds,
+        )?;
         let present = envfile::read(&env_path);
         for need in &self.manifest.needs.env {
             if present.get(need).is_none_or(|v| v.is_empty()) {
                 ui::note(format!(
                     "this project wants {need} and you have not provided one \
-                     ([projects.{}.secrets] {need} = \"env:…\" or \"file:…\" in your config)",
-                    self.task.project.name
+                     (`{BIN} secret set {p} {need}`, or {need} = \"env:…\" or \"file:…\" under \
+                     [projects.{p}.secrets] in your config; --shared or [secrets] for every \
+                     project)",
+                    p = self.task.project.name
                 ));
             }
         }

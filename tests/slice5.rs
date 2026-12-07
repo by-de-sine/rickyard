@@ -415,6 +415,16 @@ fn sleep_stops_what_nobody_uses_and_the_stack_comes_back() {
         .stdout(contains("in use ([sleep] busy)"))
         .stderr(contains("nothing to stop"));
     assert!(f.runtime.join("alpha-idle.app.state").exists());
+    // nor one whose agent is configured but does not resolve: its sessions
+    // cannot be found, which is not the same as there being none
+    f.write_config("[projects.alpha.agent]\npreset = \"nope\"\n");
+    f.cmd()
+        .args(["sleep", "--apply"])
+        .assert()
+        .success()
+        .stdout(contains("its last use could not be read").and(contains("one of claude, codex")))
+        .stderr(contains("nothing to stop"));
+    assert!(f.runtime.join("alpha-idle.app.state").exists());
     f.write_config("");
 
     f.cmd()

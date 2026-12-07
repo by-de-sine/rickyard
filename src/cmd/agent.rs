@@ -1,7 +1,8 @@
 //! `agent [<project>] [<task>] [-- args]`: the configured agent, in the
 //! task's app container when the project runs a compose stack, on the
 //! host otherwise, and it says which. The rest of the line passes through
-//! (`agent 404 --resume`).
+//! (`agent 404 --resume`). Either way it gets the project's secrets, read
+//! fresh from their sources.
 
 use anyhow::{anyhow, Result};
 use std::os::unix::process::CommandExt;
@@ -15,16 +16,17 @@ use crate::manifest::{self, Driver};
 use crate::resolve::{self, Ctx, ProjectAlone};
 use crate::runtime::ExecIo;
 use crate::stack::{self, hooks};
-use crate::trust;
 use crate::ui;
+use crate::{secrets, trust};
 
 pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
     if cli::wants_help(raw) {
         return cli::print_help("agent");
     }
     let (names, rest) = cli::split_names(raw);
-    let agent = agent::resolve(&paths.user.agent)?;
     let task = resolve::resolve(ctx, &names, "agent", ProjectAlone::OneTaskPrompt)?;
+    // the project's own [agent] settings sit on the shared ones
+    let agent = agent::for_project(paths, &task.project.name)?;
     crate::shelf::unshelve(paths, &task)?;
     super::sh::wait_for_launch(&task)?;
     if manifest::path(&task.dir).is_file() {
@@ -33,16 +35,19 @@ pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
         }
         let prepared = stack::prepare(paths, &task)?;
         if prepared.manifest.stack.driver == Driver::Compose {
-            return in_container(paths, &prepared, &agent, &rest);
+            let secrets = secrets::for_session(paths, &task.project.name)?;
+            return in_container(paths, &prepared, &agent, &secrets, &rest);
         }
     }
-    on_host(&task, &agent, &rest)
+    let secrets = secrets::for_session(paths, &task.project.name)?;
+    on_host(&task, &agent, &secrets, &rest)
 }
 
 fn in_container(
     paths: &Paths,
     p: &stack::Prepared,
     agent: &agent::Agent,
+    secrets: &[(String, String)],
     rest: &[String],
 ) -> Result<()> {
     let runtime = p.runtime.as_ref().expect("compose driver has a runtime");
@@ -58,6 +63,8 @@ fn in_container(
         &id[..id.len().min(12)]
     ));
     let mut env = hooks::task_env(p, &Default::default());
+    // the agent's own settings and the carry list come after, so they win
+    env.extend(secrets.iter().cloned());
     for (k, v) in &agent.env {
         env.push((k.clone(), v.clone()));
     }
@@ -79,7 +86,7 @@ fn in_container(
     let path_prefix = match carried {
         // carried only into a container of the host's own platform
         Carried::Ready => format!("{}:", crate::carry::path_prefix(Some(&host))),
-        Carried::Skipped if !paths.user.carry.is_empty() => {
+        Carried::Skipped if !crate::carry::entries(paths, &task.project.name).is_empty() => {
             format!("{}:", crate::carry::path_prefix(list.platform.as_ref()))
         }
         Carried::Skipped => String::new(),
@@ -112,7 +119,12 @@ fn in_container(
     Err(anyhow!("running {} exec: {err}", runtime.kind.bin()))
 }
 
-fn on_host(task: &Task, agent: &agent::Agent, rest: &[String]) -> Result<()> {
+fn on_host(
+    task: &Task,
+    agent: &agent::Agent,
+    secrets: &[(String, String)],
+    rest: &[String],
+) -> Result<()> {
     ui::step(format!(
         "{} on the host in {} ({})",
         agent.command,
@@ -123,6 +135,7 @@ fn on_host(task: &Task, agent: &agent::Agent, rest: &[String]) -> Result<()> {
     cmd.args(&agent.args)
         .args(rest)
         .current_dir(&task.dir)
+        .envs(secrets.iter().map(|(k, v)| (k, v)))
         .env("DEV_PROJECT", &task.project.name)
         .env("DEV_SLUG", &task.slug)
         .env("DEV_WORKTREE", &task.dir);

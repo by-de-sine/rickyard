@@ -59,6 +59,8 @@ struct Typed {
     awaiting: Option<String>,
     /// `--all` was typed.
     all: bool,
+    /// `--shared` was typed.
+    shared: bool,
     /// An option or `--` came before the cursor.
     options_began: bool,
     cur: String,
@@ -89,6 +91,9 @@ fn parse_line(n: usize, words: &[String]) -> Typed {
         }
         if w == "--all" || w == "-a" {
             t.all = true;
+        }
+        if w == "--shared" {
+            t.shared = true;
         }
         if w.starts_with('-') {
             t.options_began = true;
@@ -123,7 +128,7 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
         });
     }
     if t.cur.starts_with('-') {
-        return Ok(cli::flags(&t.verb));
+        return Ok(cli::flags(&t.verb, t.names.first().map(String::as_str)));
     }
     let first = || -> Result<Vec<String>> {
         // a project, or any task slug: `agent 404` is as complete as `agent iag 404`
@@ -156,10 +161,21 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
             _ => Vec::new(),
         },
         "ls" if t.names.is_empty() => project_names(paths)?,
+        // `secret <action> [<project> | --shared] <NAME>`: a name to remove
+        // is one stored, and `--shared` stands where the project would
+        "secret" => match (t.names.as_slice(), t.shared) {
+            ([], _) => ["set", "ls", "rm"].map(String::from).to_vec(),
+            ([action], true) if action == "rm" => crate::secrets::stored_names(paths, None),
+            ([_], false) => project_names(paths)?,
+            ([action, project], false) if action == "rm" => {
+                crate::secrets::stored_names(paths, Some(project))
+            }
+            _ => Vec::new(),
+        },
         // `url --all` refuses names, so after it there is nothing to offer
         "url" if t.all => Vec::new(),
         "url" | "up" | "down" | "restart" | "logs" | "test" | "sh" | "agent" | "reap"
-        | "unreap" | "trust" | "which" => match t.names.len() {
+        | "unreap" | "trust" | "which" | "env" => match t.names.len() {
             0 => first()?,
             1 => second(&t)?,
             _ => Vec::new(),
