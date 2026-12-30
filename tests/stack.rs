@@ -1007,6 +1007,123 @@ fn a_users_own_compose_file_is_merged_last_and_needs_no_trust() {
     assert!(override_at < mine_at, "the user's file goes last: {up}");
 }
 
+/// A project whose dev image is published, whose code runs in three services
+/// and whose env file is not beside its compose file.
+fn published_image_project(f: &Fixture, port: u16) -> std::path::PathBuf {
+    let stack = format!(
+        "[stack]\ncompose = [\".devcontainer/compose.yml\"]\ncode = [\"api\", \"web\"]\nimages = \"pull\"\n\
+         [ports]\nweb = {{ from = {port}, step = 10, env = \"WEB_PORT\", preview = true }}\n"
+    );
+    f.project_with(
+        "alpha",
+        &[
+            (".dev/stack.toml", stack.as_str(), false),
+            (".devcontainer/compose.yml", "services: {}\n", false),
+        ],
+    );
+    f.trusted_task("alpha", "t1")
+}
+
+#[test]
+fn a_published_image_is_pulled_and_never_built_over() {
+    let f = Fixture::new();
+    published_image_project(&f, 23510);
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    let calls = f.calls();
+    let pull = calls.find("pull --quiet app api web").expect("a pull");
+    let up = calls.find("up -d --remove-orphans").expect("an up");
+    assert!(pull < up, "{calls}");
+    assert!(!calls.contains("--build"), "{calls}");
+    // an unpublished tag, or no network, is compose's to settle
+    f.cmd()
+        .env("STUB_PULL_FAILS", "1")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("not pulled (manifest unknown)"));
+}
+
+#[test]
+fn every_code_service_gets_the_user_and_the_bare_mount() {
+    let f = Fixture::new();
+    published_image_project(&f, 23610);
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    let text = f.read(&f.state.join("tasks/alpha--t1/override.yml"));
+    let bare = f.root.join("alpha/.bare").canonicalize().unwrap();
+    let mount = format!("\"{0}:{0}\"", bare.display());
+    assert_eq!(text.matches(&mount).count(), 3, "{text}");
+    if cfg!(target_os = "linux") {
+        assert_eq!(text.matches("    user: \"").count(), 3, "{text}");
+    }
+}
+
+#[test]
+fn compose_reads_the_env_file_wherever_it_is() {
+    let f = Fixture::new();
+    let t = published_image_project(&f, 23710);
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    let own = format!("--env-file {}", t.join(".env").display());
+    let calls = f.calls();
+    for line in calls.lines().filter(|l| l.starts_with("docker compose")) {
+        assert_eq!(line.matches("--env-file").count(), 1, "{line}");
+        assert!(line.contains(&own), "{line}");
+    }
+    // the file compose would have read by itself still counts, first
+    f.write(&t.join(".devcontainer/.env"), "MINE=1\n");
+    f.cmd().args(["down", "alpha", "t1"]).assert().success();
+    let calls = f.calls();
+    let down = calls.lines().rfind(|l| l.contains(" down ")).unwrap();
+    let theirs = down.find(".devcontainer/.env").expect("its own .env");
+    assert!(theirs < down.rfind(&own).expect("the task's"), "{down}");
+
+    // beside the compose file it is compose's default, and is not named
+    let f = Fixture::new();
+    let files = compose_files(23810);
+    f.project_with("alpha", &as_refs(&files));
+    f.trusted_task("alpha", "t1");
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    assert!(!f.calls().contains("--env-file"), "{}", f.calls());
+}
+
+/// The stub under podman's name, for what only happens there.
+fn on_podman(f: &Fixture) {
+    std::os::unix::fs::symlink(f.bin.join("docker"), f.bin.join("podman")).unwrap();
+    f.write_config("runtime = \"podman\"\n");
+}
+
+fn ups(f: &Fixture) -> usize {
+    let up = |l: &&str| l.starts_with("podman compose") && l.contains(" up ");
+    f.calls().lines().filter(up).count()
+}
+
+#[test]
+fn a_container_podman_left_in_created_gets_a_second_up() {
+    let f = Fixture::new();
+    on_podman(&f);
+    published_image_project(&f, 23910);
+    f.cmd()
+        .env("STUB_CREATED_ONCE", "1")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("wedged in `created`"));
+    assert_eq!(ups(&f), 2, "{}", f.calls());
+}
+
+#[test]
+fn a_service_that_failed_is_not_run_again() {
+    let f = Fixture::new();
+    on_podman(&f);
+    published_image_project(&f, 24010);
+    f.cmd()
+        .env("STUB_SETUP_FAILS", "1")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("compose up exited 1"));
+    assert_eq!(ups(&f), 1, "{}", f.calls());
+}
+
 /// A `$SHELL` that says where it was started, for `task --shell`.
 fn stub_shell(f: &Fixture) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;

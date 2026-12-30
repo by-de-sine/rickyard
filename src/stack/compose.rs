@@ -1,15 +1,17 @@
 //! The compose driver: the tool owns the lifecycle, in this order:
 //! worktree -> ports -> env file -> generated override -> `compose up
-//! --build` -> `[[provision]]` steps in `app`, in order -> `[serve]` ->
+//! --build` (or a pull and `compose up`, `[stack] images`) -> `[[provision]]` steps in `app`, in order -> `[serve]` ->
 //! republish routes -> `ready` check -> summary. Hooks augment at
 //! `pre-up`, `post-provision`, `post-up`, `pre-down`, `post-down`.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::config::Paths;
+use crate::manifest::Images;
 use crate::runtime::{ExecIo, Kind, Runtime};
 use crate::ui::{self, BIN};
 use crate::{http, manifest};
@@ -35,41 +37,38 @@ pub fn up(
     let mut files = p.compose_files();
     files.push(override_path);
     files.extend(p.user_compose_files(paths));
-    // --build, because compose otherwise builds only when the image is missing.
-    ui::step(format!("{} compose up --build", runtime.kind.bin()));
-    let nurse = Nurse::start(runtime);
-    let status = runtime
-        .compose(&p.name, &files)
-        .args(["up", "--build", "-d", "--remove-orphans"])
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .current_dir(&p.task.dir)
-        .stdin(Stdio::null())
-        .status()
-        .context("running compose up")?;
-    drop(nurse);
-    if !status.success() {
-        bail!("compose up exited {}", status.code().unwrap_or(-1));
-    }
-    let app = app_container(p, runtime)?;
-    // The created-wedge: rootless podman sometimes leaves the container
-    // created but never started; one down-and-up clears it.
-    if runtime.kind == Kind::Podman && runtime.state(&app).as_deref() == Some("created") {
-        ui::step("app container is wedged in `created`; down and up once more");
-        let _ = runtime
-            .compose(&p.name, &files)
+    let up_args: &[&str] = match p.manifest.stack.images {
+        // --build, because compose otherwise builds only when the image is missing.
+        Images::Build => &["up", "--build", "-d", "--remove-orphans"],
+        // Never --build: it would put a local build under the published name,
+        // for every other task that runs it.
+        Images::Pull => {
+            pull(p, runtime, &files, env)?;
+            &["up", "-d", "--remove-orphans"]
+        }
+    };
+    let shown = if up_args.contains(&"--build") {
+        "up --build"
+    } else {
+        "up"
+    };
+    ui::step(format!("{} compose {shown}", runtime.kind.bin()));
+    let mut status = up_once(p, runtime, &files, env, up_args)?;
+    for _ in 0..WEDGE_RETRIES {
+        if !wedged(p, runtime) {
+            break;
+        }
+        ui::step("a container is wedged in `created`; down and up once more");
+        let _ = compose(p, runtime, &files)
             .arg("down")
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .current_dir(&p.task.dir)
             .status();
-        let status = runtime
-            .compose(&p.name, &files)
-            .args(["up", "-d"])
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .current_dir(&p.task.dir)
-            .status()?;
-        if !status.success() {
-            bail!("compose up (retry) exited {}", status.code().unwrap_or(-1));
-        }
+        // what there was to build is built
+        status = up_once(p, runtime, &files, env, &["up", "-d", "--remove-orphans"])?;
+    }
+    if !status.success() {
+        bail!("compose up exited {}", status.code().unwrap_or(-1));
     }
     let app = app_container(p, runtime)?;
     match runtime.state(&app).as_deref() {
@@ -158,6 +157,90 @@ pub fn up(
         if !status.success() {
             bail!("serve `{}` could not be started", serve.run);
         }
+    }
+    Ok(())
+}
+
+fn up_once(
+    p: &Prepared,
+    runtime: &Runtime,
+    files: &[PathBuf],
+    env: &[(String, String)],
+    args: &[&str],
+) -> Result<ExitStatus> {
+    let _nurse = Nurse::start(runtime);
+    compose(p, runtime, files)
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .current_dir(&p.task.dir)
+        .stdin(Stdio::null())
+        .status()
+        .context("running compose up")
+}
+
+const WEDGE_RETRIES: usize = 2;
+
+/// Rootless podman sometimes fails to start one of several containers that
+/// start at the same moment (crun: `ping_group_range: Invalid argument`) and
+/// leaves it in `created`; a down-and-up clears it. A container that ran and
+/// failed also leaves the ones that wait for it in `created`, and running it
+/// again would only repeat the failure, so that is not a wedge.
+fn wedged(p: &Prepared, runtime: &Runtime) -> bool {
+    if runtime.kind != Kind::Podman {
+        return false;
+    }
+    let states = runtime.project_states(&p.name);
+    states.iter().any(|(state, _)| state == "created")
+        && !states
+            .iter()
+            .any(|(state, code)| state == "exited" && code != "0")
+}
+
+/// `compose`, reading the env file the tool wrote. On its own compose reads
+/// only the `.env` beside the first compose file, so an `[env] file` anywhere
+/// else would leave the allocated ports out of `${...}`. That default file is
+/// still read when it exists; the task's own comes after it, and wins.
+fn compose(p: &Prepared, runtime: &Runtime, files: &[PathBuf]) -> Command {
+    let default = files
+        .first()
+        .and_then(|f| f.parent())
+        .map(|dir| dir.join(".env"));
+    let own = p.manifest.env_file(&p.task.dir);
+    let real = |f: &Path| f.canonicalize().ok();
+    let mut env_files = Vec::new();
+    if own.is_file() && real(&own) != default.as_deref().and_then(real) {
+        env_files.extend(default.filter(|f| f.is_file()));
+        env_files.push(own);
+    }
+    runtime.compose(&p.name, files, &env_files)
+}
+
+/// The code services' images, as published now. `up` alone pulls only an
+/// image that is missing, so one built here while its tag was unpublished
+/// would stay for good. Failing is not fatal: the tag may not be published
+/// yet, or the network away, and `up` uses the image that is here or builds it.
+fn pull(
+    p: &Prepared,
+    runtime: &Runtime,
+    files: &[PathBuf],
+    env: &[(String, String)],
+) -> Result<()> {
+    ui::step(format!("{} compose pull", runtime.kind.bin()));
+    let out = compose(p, runtime, files)
+        .args(["pull", "--quiet"])
+        .args(p.manifest.stack.code_services())
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .current_dir(&p.task.dir)
+        .stdin(Stdio::null())
+        .output()
+        .context("running compose pull")?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let why = stderr.lines().rfind(|l| !l.trim().is_empty());
+        ui::note(format!(
+            "not pulled ({}); using the image that is here, or building it",
+            why.unwrap_or("no reason given").trim()
+        ));
     }
     Ok(())
 }
@@ -268,7 +351,7 @@ pub fn down(p: &Prepared, paths: &Paths, destroy: bool, env: &[(String, String)]
         runtime.kind.bin(),
         if destroy { " -v" } else { "" }
     ));
-    let mut cmd = runtime.compose(&p.name, &files);
+    let mut cmd = compose(p, runtime, &files);
     cmd.arg("down").arg("--remove-orphans");
     if destroy {
         // named volumes of this project; external shared caches are never touched

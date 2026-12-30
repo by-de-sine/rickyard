@@ -173,10 +173,14 @@ impl Runtime {
         c
     }
 
-    /// `<bin> compose -p <project> -f a -f b …`
-    pub fn compose(&self, project: &str, files: &[PathBuf]) -> Command {
+    /// `<bin> compose -p <project> [--env-file e …] -f a -f b …`; with no env
+    /// file named, compose reads the `.env` beside the first `-f`.
+    pub fn compose(&self, project: &str, files: &[PathBuf], env_files: &[PathBuf]) -> Command {
         let mut c = self.cmd();
         c.arg("compose").arg("-p").arg(project);
+        for f in env_files {
+            c.arg("--env-file").arg(f);
+        }
         for f in files {
             c.arg("-f").arg(f);
         }
@@ -224,6 +228,19 @@ impl Runtime {
     pub fn state(&self, id: &str) -> Option<String> {
         self.capture(&["inspect", "-f", "{{.State.Status}}", id])
             .ok()
+    }
+
+    /// State and exit code of every container of a compose project (podman's
+    /// `ps` fields; docker's has no exit code).
+    pub fn project_states(&self, project: &str) -> Vec<(String, String)> {
+        let filter = format!("label=com.docker.compose.project={project}");
+        let format = "{{.State}} {{.ExitCode}}";
+        self.capture(&["ps", "-a", "--filter", &filter, "--format", format])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(state, code)| (state.to_string(), code.to_string()))
+            .collect()
     }
 
     /// The image's `Os` and `Architecture` for a container (the agent carry-in checks it).
