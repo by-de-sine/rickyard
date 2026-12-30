@@ -186,7 +186,7 @@ app      = "app"                           # the service to exec into
 workdir  = "/app"                          # where the worktree is mounted in it
 ready    = { url = "{url}/healthz", status = 200, timeout = "5m" }
 volumes  = ["acme_shared_bundle"]          # external named volumes to make sure exist
-mounts   = ["../crm:/crm:ro"]              # extra binds for app, host side relative to the worktree
+mounts   = ["../shared:/shared:ro"]        # extra binds for app, host side relative to the worktree
 
 [ports]                                    # host-side, one slot per task
 web = { from = 42010, step = 10, env = "WEB_PORT", preview = true, container = 3000 }
