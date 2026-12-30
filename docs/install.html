@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rickyard: install</title>
+<meta name="description" content="Install the rickyard binary, write a first config, lay out a project and give it a stack manifest.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <a class="name" href="index.html">rickyard</a>
+  <nav aria-label="Pages">
+      <a href="index.html">Why</a>
+      <a href="workflow.html">Workflow</a>
+      <a href="install.html" aria-current="page">Install</a>
+      <a href="automation.html">Automation</a>
+      <a href="https://github.com/by-de-sine/rickyard">GitHub</a>
+  </nav>
+</header>
+<main>
+
+<h1>Install</h1>
+<p class="lede">One static binary, a config file of a few lines, and a manifest in each project that has a stack.</p>
+
+<h2>What it needs</h2>
+<div class="scroll"><table>
+<tr><th>Tool</th><th>Needed for</th></tr>
+<tr><td><code>git</code></td><td>everything</td></tr>
+<tr><td><code>docker compose</code> v2, or <code>podman compose</code></td><td>stacks</td></tr>
+<tr><td><a href="https://caddyserver.com">Caddy</a></td><td>preview hostnames</td></tr>
+<tr><td><code>gh</code>, or a <code>GITHUB_TOKEN</code></td><td>pull request state in <code>ls</code> and <code>reap</code></td></tr>
+</table></div>
+<p>Linux and macOS, x86-64 and arm64. GitHub is the only forge it reads; without one, tasks show <code>no-github</code> and everything else works.</p>
+
+<h2>Install the binary</h2>
+<pre class="wide"><code><span class="p">$ </span>curl -fsSL https://raw.githubusercontent.com/by-de-sine/rickyard/main/install.sh | sh</code></pre>
+<p>The <a href="https://github.com/by-de-sine/rickyard/blob/main/install.sh">script</a> is short. It downloads the latest release for your machine, checks it against the release's <code>SHA256SUMS</code>, and puts one file, <code>rickyard</code>, in <code>~/.local/bin</code>. <code>RICKYARD_VERSION=v0.1.0</code> picks a release and <code>RICKYARD_BIN_DIR</code> another directory.</p>
+<p>Or build it, with stable Rust:</p>
+<pre><code><span class="p">$ </span>git clone https://github.com/by-de-sine/rickyard &amp;&amp; cd rickyard
+<span class="p">$ </span>cargo build --release
+<span class="p">$ </span>install -m 755 target/release/rickyard ~/.local/bin/</code></pre>
+<p>Shell completion for task and project names:</p>
+<pre><code><span class="p">$ </span>rickyard complete --shell bash &gt;&gt; ~/.bashrc      # or: --shell zsh &gt;&gt; ~/.zshrc</code></pre>
+
+<h2>Your config</h2>
+<p>Nothing is required until you want an agent. The file is <code>~/.config/rickyard/config.toml</code> on Linux and <code>~/Library/Application Support/rickyard/config.toml</code> on macOS.</p>
+<pre><code>root = "~/src"          # where projects live; this is the default
+
+[agent]
+preset = "claude"       # or "codex"
+
+[task]
+up    = true            # `task` also brings the stack up
+shell = true            # and leaves you in the worktree</code></pre>
+
+<h2>Lay out a project</h2>
+<pre><code><span class="p">$ </span>rickyard init git@github.com:you/shop.git</code></pre>
+<p>This makes <code>~/src/shop/</code> with a bare clone in <code>.bare/</code> and the default branch checked out as <code>main/</code>. Tasks become sibling directories. <code>init</code> always clones afresh (a local path works as the source); it does not convert a checkout you already have. <code>rickyard init shop</code>, with a bare name, starts a new project instead and creates a private GitHub repository for it through <code>gh</code>.</p>
+
+<h2>Tell rickyard how the project comes up</h2>
+<p>Commit a <code>.dev/stack.toml</code> to the project. A small one for an app with a compose file:</p>
+<pre class="wide"><code>[stack]
+driver  = "compose"
+compose = ["docker-compose.yml"]
+app     = "app"                    # the service `sh` and `agent` enter
+workdir = "/app"                   # where the worktree is mounted in it
+ready   = { url = "{url}/", status = 200, timeout = "5m" }
+
+[ports]                            # one slot per task: 42010, 42020, 42030...
+web = { from = 42010, step = 10, env = "WEB_PORT", preview = true, container = 3000 }
+
+[env]
+file     = ".env"
+template = ".env.sample"
+
+[[provision]]                      # run in `app` after up, in order
+run = "bin/setup"</code></pre>
+<p>Your compose file reads <code>WEB_PORT</code> from the env file where it used to say 3000. Add the env file and <code>log/</code> to the project's <code>.gitignore</code>, or every task reads as <code>dirty</code>. The README covers the rest of the manifest: shared volumes, extra hostnames, a server process, hooks, and the <code>script</code> driver for a project that runs on the host.</p>
+<p>Then approve the files and try it:</p>
+<pre><code><span class="p">$ </span>rickyard trust shop
+<span class="p">$ </span>rickyard task shop first-try --up</code></pre>
+
+<h2>Previews</h2>
+<p>On your own machine previews are served at <code>https://&lt;project&gt;-&lt;task&gt;.localhost</code>, which browsers send to loopback without DNS. Two things need doing once:</p>
+<pre class="wide"><code><span class="p">$ </span>sudo setcap cap_net_bind_service=+ep $(command -v caddy)       # Linux: let Caddy bind 80 and 443
+<span class="p">$ </span>caddy trust --address localhost:2020                           # after the first `up`: trust its certificates</code></pre>
+<p>rickyard starts its own Caddy with its admin address on port 2020, so a Caddy you already run on the default 2019 is left alone. If you would rather not grant the capability, set <code>http_port</code> and <code>https_port</code> under <code>[router]</code>.</p>
+<p>On a remote machine behind a proxy that terminates TLS, set a zone and have the front proxy forward <code>*.dev.example.com</code> to rickyard's Caddy:</p>
+<pre><code>[router]
+zone         = "dev.example.com"
+behind_proxy = "127.0.0.1:7070"</code></pre>
+
+<h2>Secrets and what else enters a task</h2>
+<p>Secrets are yours, never the project's, and are scoped to one project or shared by all:</p>
+<pre><code><span class="p">$ </span>rickyard secret set shop GH_TOKEN        # prompts without echo, or reads stdin
+<span class="p">$ </span>rickyard secret set --shared NOTES_TOKEN
+<span class="p">$ </span>rickyard env shop fix-login              # what enters this task and from where; never a value</code></pre>
+<p><code>up</code> seeds them into the task's env file, and <code>sh</code> and <code>agent</code> set them in the session. Tools and logins you want inside containers go in <code>[carry.&lt;name&gt;]</code> tables; the README has the details.</p>
+
+<h2>Where things are kept</h2>
+<div class="scroll"><table>
+<tr><th>What</th><th>Where (Linux)</th></tr>
+<tr><td>Projects</td><td><code>~/src</code>, or <code>root</code> in your config</td></tr>
+<tr><td>Config and stored secrets</td><td><code>~/.config/rickyard</code></td></tr>
+<tr><td>Trust approvals, route records, the shelf, kept agent sessions</td><td><code>~/.local/state/rickyard</code></td></tr>
+</table></div>
+<p>To remove rickyard: take stacks down with <code>rickyard down --destroy</code>, stop its Caddy with <code>caddy stop --address localhost:2020</code>, and delete the binary and those two directories. Your projects are ordinary git worktrees and keep working without it.</p>
+
+<p class="next"><a href="automation.html">Next: automation</a><a href="workflow.html">A day's workflow</a></p>
+</main>
+<footer>
+  rickyard is Apache-2.0. The <a href="https://github.com/by-de-sine/rickyard#readme">README</a> is the full reference;
+  <a href="https://github.com/by-de-sine/rickyard/issues">issues</a> are where to say what did not fit your setup.
+</footer>
+</body>
+</html>

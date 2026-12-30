@@ -1,7 +1,8 @@
 //! The forge: one question, "which pull requests does this repository
-//! have, by head branch and head commit". GitHub through `gh` when it is
-//! (or the user's `[forge] gh` command) is on `PATH`, else the REST API with `GITHUB_TOKEN` through `curl`; `none`
-//! when there is no forge to ask, which `ls` reports as `no-github`.
+//! have, by head branch and head commit". GitHub through `gh` (or the
+//! user's `[forge] gh` command) when it is on `PATH`, else the REST API with
+//! `GITHUB_TOKEN` through `curl`; `none` when there is no forge to ask,
+//! which `ls` reports as `no-github`.
 
 use crate::config::expand_tilde;
 use anyhow::{anyhow, Context, Result};

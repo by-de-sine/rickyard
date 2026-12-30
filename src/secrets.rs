@@ -10,8 +10,8 @@
 //! if `NAME = "file:<project>/NAME"` were written; within a layer a config
 //! line for the same name wins. So only names in the user's config or in
 //! rickyard's own secrets directory are ever read; the ambient environment
-//! is never scanned. The manifest may declare what it needs so the tool can say what
-//! is missing, but a declaration reads nothing.
+//! is never scanned. The manifest may declare what it needs so the tool can
+//! say what is missing, but a declaration reads nothing.
 //!
 //! A secret reaches a task two ways. `up` seeds it into the task's env file
 //! (`seed`), and on a later `up` brings a rotated source's new value in,

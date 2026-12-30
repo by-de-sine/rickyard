@@ -1,4 +1,4 @@
-//! Slice 4: the forge provider through a stub `gh`, lifecycle words and
+//! The forge provider through a stub `gh`, lifecycle words and
 //! attention flags, `reap` with its guards and the veto seam, the annotate
 //! seam, and the generated Caddyfile.
 

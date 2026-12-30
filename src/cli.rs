@@ -53,7 +53,7 @@ pub enum Verb {
     Reap(ReapArgs),
     /// Take a shelved task back
     Unreap(NamesArgs),
-    /// Record a project's .dev/ directory as trusted to execute
+    /// Approve a worktree's .dev/ directory and compose files to execute
     Trust(TrustArgs),
     /// Set, list or remove your secrets without editing config; never shows a value
     Secret(SecretArgs),
@@ -106,26 +106,26 @@ pub struct TaskArgs {
     /// `<project> <slug>`, or `<slug>` from inside a project
     #[arg(value_name = "NAME", num_args = 1..=2)]
     pub names: Vec<String>,
-    /// the branch, when it is not named like the slug (an existing one, local or on origin)
+    /// The branch, when it is not named like the slug (an existing one, local or on origin)
     #[arg(long, value_name = "BRANCH")]
     pub branch: Option<String>,
-    /// bring the stack up too, when the project has one (`[task] up = true` makes it the default)
+    /// Bring the stack up too, when the project has one (`[task] up = true` makes it the default)
     #[arg(long, overrides_with = "no_up")]
     pub up: bool,
-    /// leave the stack alone, whatever `[task] up` says
+    /// Leave the stack alone, whatever `[task] up` says
     #[arg(long, overrides_with = "up")]
     pub no_up: bool,
-    /// end in a host shell in the worktree (`[task] shell = true` makes it the default at a terminal)
+    /// End in a host shell in the worktree (`[task] shell = true` makes it the default at a terminal)
     #[arg(long, overrides_with = "no_shell")]
     pub shell: bool,
-    /// no shell, whatever `[task] shell` says
+    /// No shell, whatever `[task] shell` says
     #[arg(long, overrides_with = "shell")]
     pub no_shell: bool,
 }
 
 #[derive(Args)]
 pub struct UrlArgs {
-    /// every live preview, not only the project you stand in
+    /// Every live preview, not only the project you stand in
     #[arg(long, short = 'a', conflicts_with = "names")]
     pub all: bool,
     /// `<project> <task>`, `<task>`, `<project>`, or nothing for where you stand

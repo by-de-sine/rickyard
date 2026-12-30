@@ -1,5 +1,6 @@
 //! `trust [<project>] [<task>] [--check]`: approve (or check) a worktree's
-//! `.dev/` directory and compose files. `<project>` alone means its integration worktree.
+//! `.dev/` directory and compose files. `<project>` alone means its
+//! integration worktree.
 
 use anyhow::Result;
 

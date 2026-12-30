@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rickyard: one worktree, one stack and one URL for every task</title>
+<meta name="description" content="A command-line tool that gives every task its own git worktree, container stack and preview hostname, and starts your coding agent inside it.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <a class="name" href="index.html">rickyard</a>
+  <nav aria-label="Pages">
+      <a href="index.html" aria-current="page">Why</a>
+      <a href="workflow.html">Workflow</a>
+      <a href="install.html">Install</a>
+      <a href="automation.html">Automation</a>
+      <a href="https://github.com/by-de-sine/rickyard">GitHub</a>
+  </nav>
+</header>
+<main>
+
+<h1>One worktree, one stack and one URL for every task.</h1>
+<p class="lede">rickyard is a command-line tool for working on several things in one project at once, by hand or with coding agents, without them sharing a checkout, a database, a port or a browser tab.</p>
+
+<ul class="yard" aria-label="A project called shop with three tasks">
+  <li class="plain"><div class="rick">main</div>
+    <dl><dt>Integration worktree</dt><dd>~/src/shop/main</dd><dt>Never a task</dt><dd>new tasks branch from the fetched origin, not from here</dd></dl></li>
+  <li><div class="rick">fix-login</div>
+    <dl><dt>Worktree and branch</dt><dd>~/src/shop/fix-login</dd><dt>Stack, on its own ports</dt><dd>web on 42010</dd><dt>Preview</dt><dd>https://shop-fix-login.localhost</dd></dl></li>
+  <li><div class="rick">new-checkout</div>
+    <dl><dt>Worktree and branch</dt><dd>~/src/shop/new-checkout</dd><dt>Stack, on its own ports</dt><dd>web on 42020</dd><dt>Preview</dt><dd>https://shop-new-checkout.localhost</dd></dl></li>
+  <li><div class="rick">try-sqlite</div>
+    <dl><dt>Worktree and branch</dt><dd>~/src/shop/try-sqlite</dd><dt>Stack, on its own ports</dt><dd>web on 42030</dd><dt>Preview</dt><dd>https://shop-try-sqlite.localhost</dd></dl></li>
+</ul>
+<p class="caption">A rickyard is the part of a farm where the ricks, the stacks, are kept.</p>
+
+<h2>The problem</h2>
+<p>A checkout holds one branch. A compose file publishes one port 3000 and owns one database volume. That is fine for one piece of work at a time, and it stops being fine when a review comes in while a migration is half written, or when three agents are each working on a different issue.</p>
+<p>Git worktrees solve the checkout. They do not solve the rest: each worktree still needs its own containers, ports that do not collide, an env file that says which ports it got, a URL you can tell apart from the others, and somebody to clean all of it up afterwards.</p>
+
+<h2>What rickyard does about it</h2>
+<p>You name a task. rickyard resolves which task you mean from what you typed and where you stand, then acts on its worktree, its stack or its pull request.</p>
+<pre class="wide"><code><span class="p">$ </span>rickyard task shop fix-login     # a worktree on a new branch, cut from the fetched origin
+<span class="p">$ </span>rickyard up                      # its stack, on its own ports, at its own hostname
+<span class="p">$ </span>rickyard agent                   # your coding agent, inside the task's container
+<span class="p">$ </span>rickyard ls                      # every task: state, pull request, preview, what needs attention
+<span class="p">$ </span>rickyard reap                    # put away what has merged</code></pre>
+<ul>
+  <li><strong>The project says how it comes up, once.</strong> A <code>.dev/stack.toml</code> committed with the project names its compose files, its ports and its provisioning steps. Every task and every teammate uses the same description.</li>
+  <li><strong>Each task gets its own of everything.</strong> Ports are allocated per task and written into its env file. The preview hostname is <code>&lt;project&gt;-&lt;task&gt;</code>, served over HTTPS by a Caddy that rickyard runs for this alone.</li>
+  <li><strong>The agent runs where the toolchain is.</strong> <code>rickyard agent</code> starts Claude Code, Codex or any command you configure inside the task's app container, with your login mounted and the secrets you chose for that project. One project's secrets never enter another project's task.</li>
+  <li><strong>Finishing is part of the tool.</strong> <code>ls</code> reads git and the pull request to say whether a task is <code>active</code>, in <code>review</code>, <code>merged</code>, <code>abandoned</code> or <code>empty</code>. <code>reap</code> stops and shelves what is finished and deletes nothing until you say so. <code>sleep</code> stops stacks nobody has used. <code>doctor</code> finds the leftovers.</li>
+  <li><strong>A cloned repository is not you.</strong> Hooks and compose files run only after you approve their exact contents, the way <a href="https://direnv.net">direnv</a> does it. There is no sandbox, and the README says so.</li>
+</ul>
+
+<h2>What it is not</h2>
+<p>It does not orchestrate agents, schedule anything, or keep a record of your work. It is one static binary that drives <code>git</code>, <code>docker</code> or <code>podman</code>, and <code>caddy</code> as subprocesses. A project without containers still gets worktrees, <code>ls</code> and <code>reap</code>; a project that runs a host process instead of compose supplies two hook scripts.</p>
+
+<h2>Where it stands</h2>
+<p>Version 0.1. It has been used daily by one person on one Linux machine with rootless podman and Claude Code. The macOS build passes the same test suite in CI against stub container runtimes, and has not been used for real work. Docker and the Codex preset are in the same position.</p>
+<p>That is a small sample, and some defaults will turn out to be one person's habits. If something does not fit how you work, <a href="https://github.com/by-de-sine/rickyard/issues">open an issue</a>: adjusting it for a second and third setup is the point of publishing it.</p>
+
+<p class="next"><a href="workflow.html">Next: a day's workflow</a><a href="install.html">Install</a></p>
+</main>
+<footer>
+  rickyard is Apache-2.0. The <a href="https://github.com/by-de-sine/rickyard#readme">README</a> is the full reference;
+  <a href="https://github.com/by-de-sine/rickyard/issues">issues</a> are where to say what did not fit your setup.
+</footer>
+</body>
+</html>

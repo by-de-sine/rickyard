@@ -1,6 +1,5 @@
-//! `.dev/hooks/<name>`: project-controlled scripts with the same argument
-//! contract as the original helpers (`<slug>`, then the verb's own options)
-//! and the same `==>` narration. They run in the worktree with `DEV_*` in
+//! `.dev/hooks/<name>`: project-controlled scripts. Each gets `<slug>`, then
+//! the verb's own options, and narrates with `==>` as the tool does. They run in the worktree with `DEV_*` in
 //! the environment and are only ever reached after the trust check.
 
 use anyhow::{bail, Context, Result};

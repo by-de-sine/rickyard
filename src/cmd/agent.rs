@@ -1,7 +1,7 @@
 //! `agent [<project>] [<task>] [-- args]`: the configured agent, in the
 //! task's app container when the project runs a compose stack, on the
 //! host otherwise, and it says which. The rest of the line passes through
-//! (`agent 404 --resume`). Either way it gets the project's secrets, read
+//! (`agent fix-login --resume`). Either way it gets the project's secrets, read
 //! fresh from their sources.
 
 use anyhow::{anyhow, Result};

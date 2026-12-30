@@ -1,7 +1,7 @@
-//! The selftest fixture: a throwaway root built with real `git`, stub
+//! The test fixture: a throwaway root built with real `git`, stub
 //! helper scripts first on `PATH`, and the binary under test run with its
 //! own root, state and config so nothing of the developer's leaks in.
-//! Later slices add a stub runtime whose container state is a file, a stub
+//! It also holds a stub runtime whose container state is a file, a stub
 //! agent binary laid out like a native installer, and env knobs to make a
 //! stub `up` die, hang or eventually succeed; they all hang off this struct.
 

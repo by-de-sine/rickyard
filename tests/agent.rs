@@ -1,4 +1,4 @@
-//! Slice 3: `agent` on the host and in the container, carry-in with its
+//! `agent` on the host and in the container, carry-in with its
 //! version stamp and platform check, presets, and `copy`.
 
 mod fixture;
