@@ -29,7 +29,7 @@
 <ol class="steps">
 <li><h2>Start a task</h2>
 <pre><code><span class="p">$ </span>rickyard task shop fix-login</code></pre>
-<p>This fetches, then makes the worktree <code>~/src/shop/fix-login</code> on a new branch <code>fix-login</code> cut from the remote's default branch. Your local <code>main</code> may be stale, so it is never the starting point. If the branch already exists, locally or on origin, it is checked out as it is, so the same command returns to a task or picks up someone else's branch.</p>
+<p>This fetches, then makes the worktree <code>~/src/shop/fix-login</code> on a new branch <code>fix-login</code> cut from the remote's default branch. Your local <code>main</code> may be stale, so it is never the starting point. If the branch already exists, locally or on origin, it is checked out as it is, so the same command returns to a task or picks up someone else's branch. A project with no origin starts from its local branch and says so.</p>
 <p>Inside the project directory, <code>rickyard task fix-login</code> is enough. With <code>--up --shell</code>, or <code>[task] up = true</code> and <code>shell = true</code> in your config, it goes on to start the stack and leaves you in the worktree.</p>
 </li>
 

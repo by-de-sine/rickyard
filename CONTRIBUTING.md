@@ -11,7 +11,7 @@ Open an issue. Include:
 
 - the OS, the container runtime and its version (`docker version` or
   `podman version`), and whether it is rootless;
-- the command you ran and everything it printed. `==>` lines go to stderr;
+- the command you ran and everything it printed, on stdout and stderr;
 - for a stack that did not come up, `log/stack-up.log` from the worktree;
 - `rickyard env` for the task, which names what enters it and never prints a
   value.

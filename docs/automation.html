@@ -28,7 +28,7 @@
 
 <h2>How it behaves in a script</h2>
 <ul>
-  <li>Narration goes to stderr with a <code>==&gt;</code> prefix. Stdout holds only what a script would capture: a URL, a listing, JSON.</li>
+  <li>Progress goes to stderr with a <code>==&gt;</code> prefix. Stdout holds what a script would capture: a URL, a listing, JSON, or the summary a verb ends with (<code>==&gt; task ready</code>, <code>==&gt; stack up</code>). For a bare URL, ask <code>rickyard url</code>.</li>
   <li>Without a terminal, a question is a refusal and never a guess. <code>DEV_YES=1</code> answers every <code>[Y/n]</code>; <code>reap</code> and <code>doctor --fix</code> also take <code>--yes</code>.</li>
   <li><code>task</code> stops after making the worktree unless told otherwise, and a shell that only your config asked for is not opened when there is no terminal.</li>
   <li><code>up --detach</code> starts the launch and returns. <code>up</code> again reattaches to watch it.</li>
