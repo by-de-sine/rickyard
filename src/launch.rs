@@ -110,10 +110,10 @@ pub fn in_progress(worktree: &Path) -> Option<u32> {
     }
 }
 
-/// Start `offshoot _worker <project> <slug> <action…>` in its own session,
+/// Start `rickyard _worker <project> <slug> <action…>` in its own session,
 /// narrating into the log. Returns once the marker carries its pid.
 pub fn spawn_worker(task: &Task, action: &[&str]) -> Result<u32> {
-    let exe = std::env::current_exe().context("locating the offshoot binary")?;
+    let exe = std::env::current_exe().context("locating the rickyard binary")?;
     let log = log_path(&task.dir);
     std::fs::create_dir_all(log.parent().unwrap())?;
     let out = std::fs::File::create(&log).with_context(|| format!("creating {}", log.display()))?;

@@ -41,6 +41,8 @@ pub struct UserConfig {
     #[serde(default)]
     pub forge: ForgeConfig,
     #[serde(default)]
+    pub task: TaskConfig,
+    #[serde(default)]
     pub ls: LsConfig,
     #[serde(default)]
     pub reap: ReapConfig,
@@ -125,7 +127,7 @@ impl ForgeConfig {
     }
 }
 
-/// `[router]`: offshoot's own Caddy.
+/// `[router]`: rickyard's own Caddy.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RouterConfig {
     /// Preview hostnames are `<project>-<slug>.<zone>`.
@@ -184,6 +186,18 @@ fn default_true() -> bool {
 }
 fn default_admin() -> String {
     "localhost:2020".to_string()
+}
+
+/// `[task]`: how far `task` goes once the worktree is there. Both default to
+/// off, and `--up`, `--no-up`, `--shell` and `--no-shell` answer for one call.
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct TaskConfig {
+    /// Bring the stack up and watch it, when the project has one.
+    #[serde(default)]
+    pub up: bool,
+    /// End in a host shell in the worktree, when there is a terminal.
+    #[serde(default)]
+    pub shell: bool,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -279,7 +293,7 @@ pub fn load() -> Result<Paths> {
     let state = match std::env::var_os("DEV_STATE") {
         Some(p) => PathBuf::from(p),
         None => match dirs::state_dir() {
-            // Linux: ~/.local/state/offshoot
+            // Linux: ~/.local/state/rickyard
             Some(d) => d.join(BIN),
             // macOS has no state dir; keep state beside the config, one level down.
             None => dirs::data_local_dir()

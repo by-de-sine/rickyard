@@ -161,7 +161,7 @@ fn seed(project: &Project) -> Result<PathBuf> {
     let readme = git::hash_object(&bare, format!("# {name}\n").as_bytes())?;
     let ignore = git::hash_object(
         &bare,
-        b"# what the stack writes beside the code (offshoot logs)\n/log/\n",
+        b"# what the stack writes beside the code (rickyard logs)\n/log/\n",
     )?;
     let tree = git::mktree(
         &bare,

@@ -54,7 +54,7 @@ fn up_refuses_an_untrusted_dev_directory() {
         .args(["up", "alpha", "t1"])
         .assert()
         .failure()
-        .stderr(contains("not trusted").and(contains("offshoot trust alpha t1")));
+        .stderr(contains("not trusted").and(contains("rickyard trust alpha t1")));
     assert!(f.calls().is_empty(), "nothing ran");
     assert!(!f.root.join("alpha/t1/log/stack-up.run").exists());
 }
@@ -231,7 +231,7 @@ fn sh_enters_the_app_container_by_state() {
         .args(["sh", "alpha", "t1", "--", "true"])
         .assert()
         .failure()
-        .stderr(contains("has no app container").and(contains("offshoot up alpha t1")));
+        .stderr(contains("has no app container").and(contains("rickyard up alpha t1")));
     f.cmd().args(["up", "alpha", "t1"]).assert().success();
     f.cmd()
         .args([
@@ -265,13 +265,13 @@ fn sh_enters_the_app_container_by_state() {
         .args(["sh", "alpha", "t1", "--", "true"])
         .assert()
         .failure()
-        .stderr(contains("created but not running").and(contains("offshoot down alpha t1")));
+        .stderr(contains("created but not running").and(contains("rickyard down alpha t1")));
     std::fs::write(f.runtime.join("alpha-t1.app.state"), "exited\n").unwrap();
     f.cmd()
         .args(["sh", "alpha", "t1", "--", "true"])
         .assert()
         .failure()
-        .stderr(contains("container is exited").and(contains("offshoot up alpha t1")));
+        .stderr(contains("container is exited").and(contains("rickyard up alpha t1")));
 }
 
 #[test]
@@ -648,7 +648,7 @@ fn url_reports_one_task_or_every_preview() {
         .args(["url", "alpha", "t1"])
         .assert()
         .failure()
-        .stderr(contains("published no preview").and(contains("offshoot up alpha t1")));
+        .stderr(contains("published no preview").and(contains("rickyard up alpha t1")));
     f.cmd().args(["up", "alpha", "t1"]).assert().success();
     f.cmd().args(["up", "alpha", "t2"]).assert().success();
     let url = "https://alpha-t1.localhost";
@@ -742,7 +742,7 @@ fn secrets_come_from_the_users_config_and_ask_once() {
         env.contains("GH_TOKEN=tok-1\n") && env.contains("OTHER=from-a-file\n"),
         "{env}"
     );
-    // what offshoot seeded follows its source; later tasks seed silently
+    // what rickyard seeded follows its source; later tasks seed silently
     f.cmd()
         .env("FIXTURE_TOKEN", "tok-2")
         .args(["up", "alpha", "t1"])
@@ -1004,4 +1004,89 @@ fn a_users_own_compose_file_is_merged_last_and_needs_no_trust() {
     let override_at = up.find("override.yml").expect("override passed");
     let mine_at = up.find("alpha.box.yml").expect("the user's file passed");
     assert!(override_at < mine_at, "the user's file goes last: {up}");
+}
+
+/// A `$SHELL` that says where it was started, for `task --shell`.
+fn stub_shell(f: &Fixture) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let shell = f.root.join("stub-shell");
+    std::fs::write(
+        &shell,
+        "#!/bin/sh\necho \"shell in $(pwd -P) for $DEV_PROJECT/$DEV_SLUG\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    shell
+}
+
+#[test]
+fn task_goes_on_to_the_stack_and_a_shell_when_asked() {
+    let f = Fixture::new();
+    let files = compose_files(26110);
+    f.project_with("alpha", &as_refs(&files));
+    let shell = stub_shell(&f);
+    // on its own it stops at the worktree
+    f.cmd()
+        .env("SHELL", &shell)
+        .args(["task", "alpha", "t1"])
+        .assert()
+        .success()
+        .stdout(contains("shell in").not());
+    assert!(f.calls().is_empty(), "nothing ran");
+    f.cmd().args(["trust", "alpha", "t1"]).assert().success();
+    f.cmd()
+        .env("SHELL", &shell)
+        .args(["task", "alpha", "t1", "--up", "--shell"])
+        .assert()
+        .success()
+        .stdout(contains("==> stack up").and(contains("/alpha/t1 for alpha/t1")));
+}
+
+#[test]
+fn a_stack_that_does_not_start_still_leaves_the_shell() {
+    let f = Fixture::new();
+    let files = compose_files(26130);
+    f.project_with("alpha", &as_refs(&files));
+    let shell = stub_shell(&f);
+    f.cmd()
+        .env("SHELL", &shell)
+        .args(["task", "alpha", "t1", "--up", "--shell"])
+        .assert()
+        .success()
+        .stderr(contains("not trusted").and(contains("the stack is not up")))
+        .stdout(contains("/alpha/t1 for alpha/t1"));
+    // with no shell to land in, the failure is the answer
+    f.cmd()
+        .args(["task", "alpha", "t1", "--up"])
+        .assert()
+        .failure()
+        .stderr(contains("not trusted"));
+}
+
+#[test]
+fn the_task_table_sets_the_default_and_a_flag_answers_for_one_call() {
+    let f = Fixture::new();
+    f.write_config("[task]\nup = true\nshell = true\n");
+    let files = compose_files(26150);
+    f.project_with("alpha", &as_refs(&files));
+    let shell = stub_shell(&f);
+    // up from the config; no shell, because nobody is at a terminal
+    f.cmd()
+        .env("SHELL", &shell)
+        .args(["task", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("not trusted"))
+        .stdout(contains("shell in").not());
+    f.cmd()
+        .args(["task", "alpha", "t1", "--no-up"])
+        .assert()
+        .success();
+    // a project with no stack is passed by
+    let remote = f.make_remote("plain", "main");
+    f.cmd()
+        .args(["init", remote.to_str().unwrap()])
+        .assert()
+        .success();
+    f.cmd().args(["task", "plain", "t1"]).assert().success();
 }

@@ -380,7 +380,7 @@ fn the_caddyfile_follows_the_route_records() {
     assert!(text.contains("alpha-t1.dev.example.test {"), "{text}");
     assert!(text.contains("alpha-t1-mail.dev.example.test {"), "{text}");
     assert!(text.contains("reverse_proxy 127.0.0.1:26110"), "{text}");
-    assert!(text.contains("`offshoot up alpha t1`"), "{text}");
+    assert!(text.contains("`rickyard up alpha t1`"), "{text}");
     // a dead upstream is a proxy error, so that is where the 503 is said
     assert!(
         text.contains("handle_errors {") && !text.contains("handle_response"),

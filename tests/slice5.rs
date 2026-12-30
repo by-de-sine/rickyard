@@ -149,7 +149,7 @@ fn every_gh_call_goes_through_the_configured_command() {
     f.stub(
         "with-token",
         &format!(
-            "echo \"owner=${{OFFSHOOT_GH_OWNER:-}} flag=$1 $3 $4\" >> '{}'\nshift\nexec \"$@\"\n",
+            "echo \"owner=${{RICKYARD_GH_OWNER:-}} flag=$1 $3 $4\" >> '{}'\nshift\nexec \"$@\"\n",
             log.display()
         ),
     );
@@ -471,7 +471,7 @@ fn sleep_stops_what_nobody_uses_and_the_stack_comes_back() {
         .args(["sh", "alpha", "busy", "--", "pwd"])
         .assert()
         .failure()
-        .stderr(contains("offshoot up alpha busy"));
+        .stderr(contains("rickyard up alpha busy"));
     let _ = busy;
 }
 
@@ -794,7 +794,7 @@ fn the_carry_list_brings_tools_files_and_variables_into_a_task() {
             "echo path=$PATH; echo tok=$INSIDE_TOKEN; echo upd=$REVIEW_NO_UPDATE; echo unset=[$NOT_SET_ANYWHERE]",
         ]),
     );
-    assert!(out.contains("/opt/offshoot/carry:"), "{out}");
+    assert!(out.contains("/opt/rickyard/carry:"), "{out}");
     assert!(out.contains("tok=s3cret"), "{out}");
     assert!(out.contains("upd=1"), "{out}");
     assert!(out.contains("unset=[]"), "{out}");
@@ -829,7 +829,7 @@ fn the_carry_list_brings_tools_files_and_variables_into_a_task() {
         .args(["sh", "alpha", "t1", "--", "true"])
         .assert()
         .success()
-        .stderr(contains("carrying the host's cr into /opt/offshoot/carry"));
+        .stderr(contains("carrying the host's cr into /opt/rickyard/carry"));
     assert!(f.read(&carry.join("cr")).contains("v2"));
     assert!(inside.is_file());
 
@@ -848,7 +848,7 @@ fn the_carry_list_brings_tools_files_and_variables_into_a_task() {
     with_agent.push_str("[agent]\ncommand = \"fake-agent\"\n");
     f.write_config(&with_agent);
     let out = stdout_of(f.cmd().args(["agent", "alpha", "t1"]));
-    assert!(out.contains("/opt/offshoot/carry:"), "{out}");
+    assert!(out.contains("/opt/rickyard/carry:"), "{out}");
     assert_eq!(f.read(&inside), "{}\n");
 }
 

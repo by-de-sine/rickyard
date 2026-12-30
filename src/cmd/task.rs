@@ -6,7 +6,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 
-use crate::cli::TaskArgs;
+use crate::cli::{TaskArgs, UpArgs};
 use crate::config::Paths;
 use crate::layout::{self, Project, Task, RESERVED};
 use crate::resolve::{self, Ctx};
@@ -119,7 +119,46 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: TaskArgs) -> Result<()> {
         .ok_or_else(|| anyhow!("{} was not created as a worktree", dir.display()))?;
     crate::shelf::unshelve(paths, &task)?;
     summary(paths, &task, &from)
-        .with_context(|| format!("the worktree is ready at {}", task.dir.display()))
+        .with_context(|| format!("the worktree is ready at {}", task.dir.display()))?;
+    carry_on(paths, ctx, &args, &task)
+}
+
+/// What `task` does once the worktree is there: the stack, then a shell in
+/// it. Both are off unless asked for, by flag or in `[task]`.
+fn carry_on(paths: &Paths, ctx: &Ctx, args: &TaskArgs, task: &Task) -> Result<()> {
+    let want_up = args.up || (paths.user.task.up && !args.no_up);
+    // a shell asked for by name is given; one from the config is for a
+    // person at a terminal, and a script calling `task` must get its prompt back
+    let want_shell =
+        args.shell || (paths.user.task.shell && !args.no_shell && crate::term::interactive());
+    let launched = if !want_up {
+        Ok(())
+    } else if manifest::path(&task.dir).is_file() {
+        super::up::run(
+            paths,
+            ctx,
+            UpArgs {
+                names: vec![task.project.name.clone(), task.slug.clone()],
+                detach: false,
+            },
+        )
+    } else {
+        if args.up {
+            ui::note(format!("{} has no stack to bring up", task.project.name));
+        }
+        Ok(())
+    };
+    if !want_shell {
+        return launched;
+    }
+    // a stack that did not start is what the shell is wanted for
+    if let Err(e) = &launched {
+        ui::error(e);
+        ui::note(format!(
+            "the stack is not up; `{BIN} up` here once that is fixed"
+        ));
+    }
+    super::sh::host_shell(task, &[], &[])
 }
 
 struct Start {

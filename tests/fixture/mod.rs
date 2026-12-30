@@ -162,7 +162,7 @@ impl Fixture {
 
     /// The binary under test with the fixture's environment.
     pub fn cmd(&self) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_offshoot"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_rickyard"));
         for name in ["DEV_YES", "DEV_STACKS", "DEV_ZONE", "DEV_FORGE", "TMUX"] {
             c.env_remove(name);
         }
@@ -176,7 +176,7 @@ impl Fixture {
     /// nothing it says to `/dev/tty` reaches the developer's.
     pub fn detached_cmd(&self) -> Command {
         use std::os::unix::process::CommandExt;
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_offshoot"));
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_rickyard"));
         for (k, v) in self.env_pairs() {
             c.env(k, v);
         }

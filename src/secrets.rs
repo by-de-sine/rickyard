@@ -9,13 +9,13 @@
 //! variable (capitals, digits, underscores) is a secret of that layer, as
 //! if `NAME = "file:<project>/NAME"` were written; within a layer a config
 //! line for the same name wins. So only names in the user's config or in
-//! offshoot's own secrets directory are ever read; the ambient environment
+//! rickyard's own secrets directory are ever read; the ambient environment
 //! is never scanned. The manifest may declare what it needs so the tool can say what
 //! is missing, but a declaration reads nothing.
 //!
 //! A secret reaches a task two ways. `up` seeds it into the task's env file
 //! (`seed`), and on a later `up` brings a rotated source's new value in,
-//! but never overwrites what offshoot did not write: a record per task of a
+//! but never overwrites what rickyard did not write: a record per task of a
 //! hash of each value seeded says which values are still its own. And `sh`
 //! and `agent` read it fresh into the session's environment
 //! (`for_session`).
@@ -187,9 +187,9 @@ pub enum Held {
     /// The source's value.
     #[serde(rename = "seeded")]
     Current,
-    /// What offshoot seeded, and the source has moved on: `up` updates it.
+    /// What rickyard seeded, and the source has moved on: `up` updates it.
     Stale,
-    /// Something offshoot did not write: kept, whatever the source says.
+    /// Something rickyard did not write: kept, whatever the source says.
     HandEdited,
 }
 
@@ -204,7 +204,7 @@ impl Held {
     }
 }
 
-/// What offshoot knows of one key it seeded into one task's env file.
+/// What rickyard knows of one key it seeded into one task's env file.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Mark {
     /// A hash of the value it wrote.
@@ -282,7 +282,7 @@ impl TaskSeeds {
 }
 
 /// Seed a task's env file. A key that is absent (or an empty placeholder) is
-/// written. A key that still holds what offshoot seeded, when the source
+/// written. A key that still holds what rickyard seeded, when the source
 /// now says something else, is updated and named. A key edited by hand is
 /// kept, and named once. A key with no record that already holds the
 /// source's value is adopted silently: every task seeded before there was a
@@ -474,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn only_what_offshoot_wrote_is_ever_updated() {
+    fn only_what_rickyard_wrote_is_ever_updated() {
         let mark = |v: &str| Mark {
             seeded: Some(hash(v)),
             told: None,

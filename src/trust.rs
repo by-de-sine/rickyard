@@ -17,7 +17,7 @@
 //! writes nothing; `allow/` holds only what `trust` was asked to approve.
 //!
 //! A verb that would execute any of it refuses while one file lacks an
-//! approval, names those files, and names `offshoot trust`. There is no
+//! approval, names those files, and names `rickyard trust`. There is no
 //! sandbox. The approval is the boundary.
 
 use anyhow::{anyhow, Context, Result};

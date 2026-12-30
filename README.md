@@ -1,18 +1,18 @@
-# offshoot
+# rickyard
 
 One git worktree per task, one containerised stack per worktree, one preview
 hostname per stack, and a coding agent started where the toolchain is.
 
-`offshoot` is a portable reimplementation, for Linux and macOS, of a task
+`rickyard` is a portable reimplementation, for Linux and macOS, of a task
 toolbox that grew up as a thousand-line bash script on one dev box. It ships
 as a single static binary, drives `git`, `docker`/`podman` and `docker compose`
 as subprocesses, and keeps everything a team would want to share in a
 manifest committed with the project.
 
-**Status:** all four slices of the extraction are in (worktrees and
-resolution; the stack engine; the agent; lifecycle and reclaim), tested
-against stub runtimes and forges, not yet against a real project. The name
-is provisional (see [Name](#name)). Licensed under Apache-2.0.
+**Status:** 0.1, in daily use on the Linux box it grew up on (rootless podman,
+a Rails app with compose, a Vite site run by hooks). The macOS build passes
+the same test suite in CI, against stub container runtimes. The `codex` agent
+preset has not been used on real work yet. Licensed under Apache-2.0.
 
 ## What it is
 
@@ -37,16 +37,52 @@ or its pull request. That is the whole tool.
 ## Install
 
 ```sh
-cargo build --release
-install -d ~/.local/bin
-install -m 755 target/release/offshoot ~/.local/bin/
-offshoot complete --shell bash >> ~/.bashrc      # or: --shell zsh
+curl -fsSL https://raw.githubusercontent.com/by-de-sine/rickyard/main/install.sh | sh
+rickyard complete --shell bash >> ~/.bashrc      # or: --shell zsh
 ```
 
-Stable Rust; at runtime `git`, and for stacks a container runtime with
+The script downloads the latest release for this machine (Linux or macOS,
+x86-64 or arm64), checks it against the release's `SHA256SUMS` and puts one
+file, `rickyard`, in `~/.local/bin`. `RICKYARD_VERSION=v0.1.0` picks a
+release and `RICKYARD_BIN_DIR` another directory. The Linux binaries are
+static, so the copy that is carried into containers runs in any image.
+
+From a checkout, with stable Rust:
+
+```sh
+cargo build --release
+install -d ~/.local/bin
+install -m 755 target/release/rickyard ~/.local/bin/
+```
+
+At runtime it needs `git`, and for stacks a container runtime with
 compose (`docker compose` v2 or `podman compose`), and `caddy` for the
 preview hostnames. `gh` or a `GITHUB_TOKEN` lets `ls` and `reap` see pull
 requests.
+
+### A first config
+
+There is no config file until you write one, and only `agent` needs it. In
+`~/.config/rickyard/config.toml` (macOS: `~/Library/Application
+Support/rickyard/config.toml`):
+
+```toml
+root = "~/src"          # where projects live; this is the default
+
+[agent]
+preset = "claude"       # or "codex"
+
+[task]
+up    = true            # `task` also brings the stack up
+shell = true            # and leaves you in the worktree
+```
+
+Then:
+
+```sh
+rickyard init git@github.com:you/shop.git
+rickyard task shop fix-login
+```
 
 ## Verbs
 
@@ -54,7 +90,7 @@ requests.
 |---|---|
 | `init <url> [--name n]` | lay a project out: bare clone as `.bare`, the remote's default branch as `main/`, a fetch refspec so `origin/<branch>` exists |
 | `init <name> [--owner o] [--public] [--no-remote] [--remote url]` | start a project that does not exist yet: one commit on `main`, a GitHub repository created through `gh` (private unless `--public`) and the commit pushed to it. A bare word (no `/` or `:`, and no such path) is a new name; anything else is a clone |
-| `task [<project>] <slug> [--branch b]` | start a task (or return to it): a worktree on a branch named after it, or on an existing branch `b` (local or on origin) when the slug cannot be that name |
+| `task [<project>] <slug> [--branch b] [--up] [--shell]` | start a task (or return to it): a worktree on a branch named after it, or on an existing branch `b` (local or on origin) when the slug cannot be that name; then, if asked, its stack and a shell (see [Straight to work](#straight-to-work)) |
 | `ls [project] [--all] [--json] [--no-fetch]` | every task: lifecycle word, PR, preview, attention flags |
 | `url [--all] [<project>] [<task>]` | one task's preview URL, or every live preview narrowed to the project you stand in (`--all` for every project) |
 | `up [--detach]` | bring the stack up, detached, and watch it come up |
@@ -85,9 +121,9 @@ Resolution is pure logic over the names you typed, `$PWD` and the root:
 
 | you type | it means |
 |---|---|
-| `sh iag fix-login` | exactly that task |
+| `sh acme fix-login` | exactly that task |
 | `sh fix-login` | the task `fix-login`, if exactly one project has it (and it says which it inferred) |
-| `sh iag` | `iag`'s only task, after a `[Y/n]`; a list if it has several; how to start one if none |
+| `sh acme` | `acme`'s only task, after a `[Y/n]`; a list if it has several; how to start one if none |
 | `sh` | the worktree you stand in |
 
 A slug held by two projects is refused with both spellings listed. `DEV_YES=1`
@@ -98,7 +134,7 @@ the agent; `sh 404 -- make test` runs `make`).
 
 `main`, `master` and dot-directories are never tasks: they are excluded from
 inference and from listings, and still reachable when named outright
-(`sh iag main`).
+(`sh acme main`).
 
 `task` is the one verb that never scans other projects for a slug, because it
 can create, and a worktree created in the wrong project is a branch in the
@@ -116,6 +152,18 @@ HEAD branch and says so. An existing branch of the same name is checked out
 as is, not rebranched. A branch that is only on origin (somebody else's, or
 yours from another machine) is checked out tracking it. `init` keeps only the
 default branch local, so no clone-day copy stands in the way.
+
+### Straight to work
+
+`task` makes the worktree and stops there, which is what a script wants. With
+`--up` it goes on to bring the stack up and watch it, and with `--shell` it
+ends in a shell on the host, in the worktree. `[task] up = true` and
+`shell = true` make those the default; `--no-up` and `--no-shell` turn them
+off for one call. A project with no `.dev/stack.toml` has no stack, and `up`
+passes it by. When the stack does not start, the shell still opens, with the
+reason above it; without the shell, `task` exits non-zero. A shell that only
+the config asked for needs a terminal, so a script that calls `task` is never
+left inside one.
 
 ### Slugs
 
@@ -173,7 +221,7 @@ Placeholders: `{host}`, `{url}`, `{project}`, `{slug}`, `{port.<name>}`.
 `[serve] run` is a shell script, all of it logged.
 
 `up` again (and so `restart`) first stops the `[serve]` process the last one
-started, if the container survived: it and its children carry `OFFSHOOT_SERVE`
+started, if the container survived: it and its children carry `RICKYARD_SERVE`
 in their environment, get TERM, and ten seconds later KILL. `ready` on the
 preview URL is asked of the app's own port, with `X-Forwarded-Proto: https`,
 so it does not depend on certificates.
@@ -250,8 +298,8 @@ Without a terminal the whole log is relayed as it grows.
 `agent` ask for the state: `running` proceeds; `created` names the
 down-and-up cure (a rootless podman wedge, but the message costs nothing on
 Docker); anything else names `up`. Exec gets `-it` only when there is a
-terminal and `-i` alone otherwise, so `offshoot sh 404 -- make test > out.txt`
-and `offshoot sh 404 -- psql < dump.sql` both work. One exception to "names
+terminal and `-i` alone otherwise, so `rickyard sh 404 -- make test > out.txt`
+and `rickyard sh 404 -- psql < dump.sql` both work. One exception to "names
 `up`": a stack that `sleep` stopped is woken first, since nobody asked for it
 to be down. Variables reach the session as a bare `-e NAME`, with the value
 in the environment of the `docker` or `podman` client, which fills it in, so
@@ -270,7 +318,7 @@ means something answers on the port, the one definition true for a container
 and a host process alike.
 
 They are served by [Caddy](https://caddyserver.com), and that Caddy is
-offshoot's alone. Each publish regenerates its whole Caddyfile from the
+rickyard's alone. Each publish regenerates its whole Caddyfile from the
 records and reloads it; `up` starts it if nothing answers on its admin
 address, `localhost:2020`. That is deliberately not Caddy's default of 2019,
 so a Caddy you already run is left alone. **Pointing `admin` at a Caddy that
@@ -292,7 +340,7 @@ its own, and an unknown hostname fails to connect.
   `http_port` and `https_port`.
 - **Behind another proxy** that terminates TLS: set `behind_proxy =
   "127.0.0.1:7070"` and a `zone`, and have the front proxy forward `*.<zone>`
-  there with the `Host` header intact. offshoot's Caddy serves plain HTTP on
+  there with the `Host` header intact. rickyard's Caddy serves plain HTTP on
   that address, trusts `X-Forwarded-*` from private addresses, and URLs stay
   `https`. In a front Caddy that is
   `*.dev.example.com { reverse_proxy 127.0.0.1:7070 }`, with the wildcard
@@ -318,27 +366,27 @@ get: the top-level `[secrets]`, `[carry.*]` and `[agent]` tables.
 `[projects.<name>]`, added on top and winning where a name is in both.
 Nothing declared for one project ever enters another's task. A knowledge
 base every project uses is shared; the error tracker one client uses is
-that project's. `offshoot env [<project>] [<task>]` says, for one task,
+that project's. `rickyard env [<project>] [<task>]` says, for one task,
 what enters it from each layer and from where, without a value (`--json`
 for a script: `format: 1`, fields only ever added, like `ls --json`).
 
 **An example, with Claude Code as the agent.** Your notes server is one
 every project's sessions should have, so it is registered with the agent
-itself (`claude mcp add --scope user …`) and offshoot has nothing to do with
+itself (`claude mcp add --scope user …`) and rickyard has nothing to do with
 it. One client's issue tracker is for that project's sessions alone: its
 server is described in a file of yours, its token is a secret of that
 project's, and that project's agent is told to load the file.
 
 ```toml
-[projects.iag.secrets]
-TRACKER_TOKEN = "file:iag/TRACKER_TOKEN"    # or: offshoot secret set iag TRACKER_TOKEN
+[projects.acme.secrets]
+TRACKER_TOKEN = "file:acme/TRACKER_TOKEN"    # or: rickyard secret set acme TRACKER_TOKEN
 
-[projects.iag.carry.tracker-mcp]
-source = "~/.config/offshoot/mcp/iag.json"  # yours, not the project's
-dest   = "~/.config/offshoot/mcp/iag.json"  # the same path in the container (the agent's HOME is yours)
+[projects.acme.carry.tracker-mcp]
+source = "~/.config/rickyard/mcp/acme.json"  # yours, not the project's
+dest   = "~/.config/rickyard/mcp/acme.json"  # the same path in the container (the agent's HOME is yours)
 
-[projects.iag.agent]
-args = ["--mcp-config=/home/you/.config/offshoot/mcp/iag.json"]
+[projects.acme.agent]
+args = ["--mcp-config=/home/you/.config/rickyard/mcp/acme.json"]
 ```
 
 ```json
@@ -348,7 +396,7 @@ args = ["--mcp-config=/home/you/.config/offshoot/mcp/iag.json"]
 ```
 
 Claude Code expands `${TRACKER_TOKEN}` from the session's environment,
-where `agent` has put iag's secrets; another project's session has neither
+where `agent` has put acme's secrets; another project's session has neither
 the variable, the file nor the argument. Two details of the argument:
 `--mcp-config` takes several values, so in the form `--mcp-config <file>` a
 prompt typed after it would be read as a second file, while the `=` form
@@ -367,38 +415,38 @@ Secret names and sources are the user's, never the manifest's:
 [secrets]                             # every project's tasks
 NOTES_TOKEN = "env:MY_NOTES_TOKEN"
 
-[projects.iag.secrets]                # iag's tasks only; a name also in [secrets] is replaced
+[projects.acme.secrets]                # acme's tasks only; a name also in [secrets] is replaced
 GH_TOKEN = "env:MY_GH_TOKEN"
 ROLLBAR_TOKEN = "file:rollbar"        # <config>/secrets/rollbar, or an absolute path
 ```
 
-Or, with no config line, `offshoot secret set iag GH_TOKEN` (`--shared`
+Or, with no config line, `rickyard secret set acme GH_TOKEN` (`--shared`
 for every project's) reads the value from stdin, or from a prompt that does
 not echo, never from an argument, and stores it as
-`<config>/secrets/iag/GH_TOKEN` (`_shared/` for the shared layer), `0600`
+`<config>/secrets/acme/GH_TOKEN` (`_shared/` for the shared layer), `0600`
 in `0700` directories. A file there named like a variable (capitals,
 digits, underscores) is a secret of that layer as if a line said
-`GH_TOKEN = "file:iag/GH_TOKEN"`; a file of any other name is left for a
+`GH_TOKEN = "file:acme/GH_TOKEN"`; a file of any other name is left for a
 config line to point at. Within a layer a config line wins over a stored
 value of the same name, and `set` says so. With no project named, `set`
 and `rm` mean the one you stand in. `secret ls [<project>]` lists each
 secret a project's tasks get, its layer and source, and per task whether
 its env file holds it as `seeded`, `stale` (the source changed; the next
 `up` updates it), `hand-edited` or `not seeded`. `secret rm` removes a
-stored value; env files keep what was seeded, since offshoot never removes
+stored value; env files keep what was seeded, since rickyard never removes
 a key from one.
 
-Only names in your config or in offshoot's own secrets directory are ever
+Only names in your config or in rickyard's own secrets directory are ever
 read; the ambient environment is never scanned. A secret reaches a task two
 ways.
 
 `up` seeds it into the task's env file, for the compose services that
 forward it (a key the template ships empty, `GH_TOKEN=`, counts as not
-there yet). It never overwrites what offshoot did not write: it keeps a
+there yet). It never overwrites what rickyard did not write: it keeps a
 hash of each value it seeded, per task, so on a later `up` a key that still
 holds that value and whose source has changed is updated and named, while a
 key edited by hand is kept and named once. A key from before there was such
-a record that already holds the source's value is taken as offshoot's. The
+a record that already holds the source's value is taken as rickyard's. The
 record outlives `down --destroy`, as the worktree does, and goes when
 `reap` deletes the task.
 
@@ -444,9 +492,9 @@ shared command and the shared `args` with it, so a project that must can
 start from nothing:
 
 ```toml
-[projects.iag.agent]
-args  = ["--add-dir", "~/notes/iag"]   # after the shared command and args
-env   = { TRACKER_PROJECT = "iag" }
+[projects.acme.agent]
+args  = ["--add-dir", "~/notes/acme"]   # after the shared command and args
+env   = { TRACKER_PROJECT = "acme" }
 ```
 
 `agent` runs the command in the task's app container when the project runs
@@ -463,7 +511,7 @@ that sits under a directory others can write to, is left alone and named.
 **Carry-in.** For agents distributed as a single native binary, the host's
 copy is carried into the container on entry, version-stamped from the native
 installer's `versions/<x.y.z>` layout, installed by rename onto the name in
-a tool-owned directory mounted read-only at `/opt/offshoot/carry`, and put
+a tool-owned directory mounted read-only at `/opt/rickyard/carry`, and put
 first on `PATH`, so the image's pinned copy is never what runs. Native
 binaries sit in a directory of it named for the host's platform
 (`linux-amd64`), and a container's `PATH` gets only its own platform's, so a
@@ -472,7 +520,7 @@ container's copy is too old for the API" is a failure mode every agent
 vendor now has. It happens only when the host and the container are the
 same OS and architecture; on a mismatch, every macOS host included, the
 image's own copy runs and the preset's in-container `install` command is
-what to point at. The tool carries itself the same way, so `offshoot copy`
+what to point at. The tool carries itself the same way, so `rickyard copy`
 works from inside.
 
 **A session folder per task.** `sessions` says where the agent files one
@@ -483,7 +531,7 @@ directory, so without help every task would share one folder; the generated
 override mounts the task's own host folder (named for its worktree) over
 it. `agent --resume` then offers that task's conversations and nobody
 else's, and the folder is the same one whether the agent ran inside or on
-the host. offshoot never opens a file in it. (The name is the agent's, with
+the host. rickyard never opens a file in it. (The name is the agent's, with
 every separator a dash, so two worktrees whose paths differ only in where
 the dashes fall, `a-b/c` and `a/b-c`, are one folder to the agent wherever
 it runs, and share it.)
@@ -491,7 +539,7 @@ it runs, and share it.)
 ### The carry list
 
 What of yours goes into a task's container, beyond the agent: a review
-CLI and its login, a browser CLI, a token. offshoot ships no entries; each
+CLI and its login, a browser CLI, a token. rickyard ships no entries; each
 is a table in your config. `[carry.<name>]` goes into every project's
 tasks; `[projects.<project>.carry.<name>]`, the same shape, into one
 project's, and replaces a shared entry of the same name there.
@@ -514,8 +562,8 @@ mode   = "read-only"             # bind-mounted read-only (default mode: "copy")
 [carry.token]
 source = "env:MY_TOKEN"          # a host variable, as the variable `dest` (default: same name)
 
-[projects.iag.carry.review-login]  # iag's tasks get this login instead of the shared one
-source = "~/.review/iag.json"
+[projects.acme.carry.review-login]  # acme's tasks get this login instead of the shared one
+source = "~/.review/acme.json"
 dest   = "~/.review/auth.json"
 ```
 
@@ -528,7 +576,7 @@ carry directory every container already has first on `PATH`, one copy for
 every task, refreshed on entry when the host's has changed and swapped in
 by rename; a native binary for another platform is skipped, as the agent's
 is. A project's own tools go in a directory of that project's, mounted only
-in its containers at `/opt/offshoot/carry-project` and ahead of the shared
+in its containers at `/opt/rickyard/carry-project` and ahead of the shared
 one on `PATH`; a tool its list stops naming is cleared from there on the
 next `sh` or `agent`. `mode = "copy"` with a path is a file written into the
 container on every `sh` and `agent`, with the mode it has on the host and
@@ -623,7 +671,7 @@ idle integration stack holds as much as an idle task's.
 `--idlest` picks only the one stack that has been idle longest, even under
 the threshold, though never one used in the last half hour. It is for a
 caller that needs memory back now and decides for itself when that is;
-offshoot runs no timer and watches no memory. `offshoot sleep --apply` from
+rickyard runs no timer and watches no memory. `rickyard sleep --apply` from
 cron or a systemd timer is the whole of scheduling it.
 
 ### Doctor
@@ -635,7 +683,7 @@ cron or a systemd timer is the whole of scheduling it.
 | stale | work with no pull request, no commit for `[doctor] quiet_days` (14) | never: only its owner knows |
 | stray files | a merged or closed task `reap` skips because of untracked files (edits to tracked files are work, and are left) | archives them to `<state>/salvage/` (a new archive each time), checks the archive, removes them; a file written while that ran stays; over 50 MB is left for you |
 | routes | a route record whose worktree is gone | removes it and republishes |
-| stacks | containers started with one of offshoot's generated overrides whose worktree is gone (a compose project that only has a similar name is never touched) | removes the containers |
+| stacks | containers started with one of rickyard's generated overrides whose worktree is gone (a compose project that only has a similar name is never touched) | removes the containers |
 | images, volumes | dangling images; volumes nothing uses that the runtime itself records as anonymous (a named volume is somebody's, whatever its name) | prunes, removes |
 | branches | a local branch with no worktree whose commits a merged pull request has | deletes the branch |
 | checks | yours: each `[doctor] checks` command, run after the sweep | never |
@@ -646,7 +694,7 @@ stray files are touched. The exit status is 1 while findings remain.
 
 `[doctor] checks` is where a machine's own health attaches: a command that
 exits non-zero is a finding, and the first line it prints is the message.
-offshoot knows nothing about what they look at.
+rickyard knows nothing about what they look at.
 
 The forge is `auto` (GitHub through `gh` when it is on `PATH`, else the REST
 API with `GITHUB_TOKEN` through `curl`, else none), or `forge = "github"` /
@@ -654,10 +702,10 @@ API with `GITHUB_TOKEN` through `curl`, else none), or `forge = "github"` /
 
 `gh` can be called through a command of yours: a wrapper that picks a token
 for the repository's owner, say. `[forge] gh = "with-my-token gh"` is split
-as a shell would and put in front of every `gh` call offshoot makes (the
+as a shell would and put in front of every `gh` call rickyard makes (the
 pull request list, and everything `init <name>` does to create a
 repository). The call runs in a checkout of the repository when there is
-one, and gets `OFFSHOOT_GH_OWNER` when the owner it is for is known. With a
+one, and gets `RICKYARD_GH_OWNER` when the owner it is for is known. With a
 `[forge]` table the provider moves inside it:
 
 ```toml
@@ -686,10 +734,10 @@ repository is not you. The tool does what
 [direnv](https://direnv.net) does. Each of those files needs an approval, the
 SHA-256 of its absolute path and its contents, kept in your state directory.
 While one is missing, every verb that would execute any of them refuses, names
-the files, and names `offshoot trust`, which approves them all. `init` from a
+the files, and names `rickyard trust`, which approves them all. `init` from a
 URL trusts nothing.
 
-What follows from copying direnv, and the one place offshoot goes further:
+What follows from copying direnv, and the one place rickyard goes further:
 
 - **An approval reaches the project's other worktrees, file by file.** A file
   is approved when this project approved the same contents at the same name
@@ -706,7 +754,7 @@ What follows from copying direnv, and the one place offshoot goes further:
   count for nothing, and neither do the same bytes under another name: a
   hook runs, a compose file mounts.
 - **Inheriting writes nothing.** Your state directory holds only what you
-  approved with `offshoot trust`; running it in an inheriting worktree
+  approved with `rickyard trust`; running it in an inheriting worktree
   records approvals of that worktree's own.
 - **Approvals accumulate.** Switching a branch back to contents you approved
   asks nothing, and approving one worktree never revokes another.
@@ -716,15 +764,15 @@ What follows from copying direnv, and the one place offshoot goes further:
 Covered: every file under `.dev/`, symlinks followed, and the compose files
 `[stack] compose` names. Not covered: what those go on to pull in (a compose
 `include` or `extends`, a Dockerfile, the env template, a script a hook
-calls). direnv has `revoke`, `deny` and a path whitelist; offshoot has none of
+calls). direnv has `revoke`, `deny` and a path whitelist; rickyard has none of
 them yet.
 
 There is no sandbox. The approval is the boundary.
 
 ## Configuration
 
-`<config>/config.toml`, where `<config>` is `~/.config/offshoot` on Linux and
-`~/Library/Application Support/offshoot` on macOS (`DEV_CONFIG` names the
+`<config>/config.toml`, where `<config>` is `~/.config/rickyard` on Linux and
+`~/Library/Application Support/rickyard` on macOS (`DEV_CONFIG` names the
 file instead; `<config>` is then the directory it is in):
 
 ```toml
@@ -739,8 +787,12 @@ http_port  = 80
 https_port = 443
 # behind_proxy = "127.0.0.1:7070" # plain HTTP here, TLS terminated in front
 loopback = true                   # publish app ports on 127.0.0.1 only
-admin   = "localhost:2020"        # offshoot's Caddy, never one you share
+admin   = "localhost:2020"        # rickyard's Caddy, never one you share
 # caddyfile = "<state>/Caddyfile"
+
+[task]
+# up = true                       # `task` also brings the stack up
+# shell = true                    # and ends in a shell in the worktree, at a terminal
 
 [ls]
 # annotate = "my-ledger note $DEV_PROJECT $DEV_SLUG"   # first stdout line -> a NOTE column
@@ -748,12 +800,12 @@ admin   = "localhost:2020"        # offshoot's Caddy, never one you share
 [secrets]                         # every project's tasks: see "Secrets"
 # NOTES_TOKEN = "env:MY_NOTES_TOKEN"
 
-[projects.iag]
-# compose = ["iag.box.yml"]       # your own compose files, merged last: what is true of this machine
+[projects.acme]
+# compose = ["acme.box.yml"]       # your own compose files, merged last: what is true of this machine
                                   # (memory ceilings, credential mounts), not of the project
-# [projects.iag.secrets]          # iag's own secrets, on top of [secrets]
-# [projects.iag.agent]            # iag's own agent settings, on top of [agent]: see "The agent"
-# [projects.iag.carry.<name>]     # iag's own carry entries, on top of [carry.*]
+# [projects.acme.secrets]          # acme's own secrets, on top of [secrets]
+# [projects.acme.agent]            # acme's own agent settings, on top of [agent]: see "The agent"
+# [projects.acme.carry.<name>]     # acme's own carry entries, on top of [carry.*]
 
 [reap]
 # veto = "my-ledger holds $DEV_PROJECT $DEV_SLUG"       # non-zero keeps the row; also gets $DEV_LIFECYCLE
@@ -796,11 +848,11 @@ the tests rely on:
 
 ```json
 { "format": 1, "root": "/home/you/src", "tasks": [ {
-  "project": "iag", "task": "fix-login", "worktree": "…", "branch": "fix-login",
+  "project": "acme", "task": "fix-login", "worktree": "…", "branch": "fix-login",
   "head": "…", "base": "origin/main", "dirty": false, "ahead": 2, "behind": 0,
   "unpushed": false, "state": "review",
   "pr": { "number": 41, "state": "open", "url": "…", "title": "…" },
-  "flags": [], "preview": { "url": "https://iag-fix-login.localhost", "up": true },
+  "flags": [], "preview": { "url": "https://acme-fix-login.localhost", "up": true },
   "quiet_days": 1, "age_days": 3, "annotation": null, "agent": null } ] }
 ```
 
@@ -824,7 +876,7 @@ liability in a team tool, so they are out, and each leaves a seam:
   `[sleep] busy` is where one says a stack is in use.
 - **Deploying from a checkout, serving a box's other sites or the bundles
   `share` writes, basic auth, file serving, firewall posture.**
-  Infrastructure of a box, not of the tool. offshoot's Caddy serves previews
+  Infrastructure of a box, not of the tool. rickyard's Caddy serves previews
   only.
 - **A timer, a memory watcher, a wake-on-visit page.** `sleep` is a verb;
   when to run it, and what a visitor to a sleeping preview sees, are the
@@ -880,13 +932,15 @@ touched), and stub agents laid out like
 a native installer. The binary runs with its own root, state and config so
 nothing of yours leaks in. CI runs it on Linux and macOS.
 
+A release is a tag: set `version` in `Cargo.toml`, merge, then push `v<that
+version>`. `.github/workflows/release.yml` refuses a tag that is not the
+version, builds the four binaries and publishes them with `SHA256SUMS`.
+
 ## Name
 
-`offshoot` is provisional: short enough, unregistered on crates.io and
-Homebrew at the time of writing, and it says what a task worktree is. `dev`
-was not an option (it collides with Rails' `bin/dev` and a dozen tools). The
-`DEV_*` environment names predate the binary name and are kept for
-compatibility with the original's tests and habits.
+A rickyard is the part of a farm where the ricks, the stacks, are kept. The
+`DEV_*` environment names are older than the name, and hooks and scripts
+already read them, so they stay.
 
 ## Licence
 

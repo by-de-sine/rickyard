@@ -22,7 +22,7 @@ pub fn get_status(
         ""
     };
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: offshoot\r\n{proto}Connection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: rickyard\r\n{proto}Connection: close\r\n\r\n"
     );
     stream.write_all(req.as_bytes()).ok()?;
     // the status line may arrive in pieces

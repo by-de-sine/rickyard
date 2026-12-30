@@ -739,7 +739,7 @@ fn private_dir() -> Option<PathBuf> {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let dir = std::env::temp_dir().join(format!(
-            "offshoot-share-{}-{nanos:x}-{attempt}",
+            "rickyard-share-{}-{nanos:x}-{attempt}",
             std::process::id()
         ));
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
