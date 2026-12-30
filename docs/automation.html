@@ -7,67 +7,66 @@
 <meta name="description" content="Calling rickyard from scripts, cron and agents: machine-readable output, scheduled upkeep, and the commands of yours it asks.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Besley:wght@700&amp;family=Instrument+Sans:wght@400;600&amp;family=JetBrains+Mono:wght@400;700&amp;display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="bar">
   <a class="name" href="index.html">rickyard</a>
   <nav aria-label="Pages">
-      <a href="index.html">Why</a>
-      <a href="workflow.html">Workflow</a>
+      <a href="index.html">Overview</a>
       <a href="install.html">Install</a>
+      <a href="workflow.html">Workflow</a>
       <a href="automation.html" aria-current="page">Automation</a>
       <a href="https://github.com/by-de-sine/rickyard">GitHub</a>
   </nav>
 </header>
 <main>
-
 <h1>Automation</h1>
-<p class="lede">rickyard runs no timer and no daemon of its own. It is built to be called: by cron, by your scripts and by agents.</p>
+<p class="lede">rickyard runs no timer and no daemon of its own. It is built to be called by cron, by your scripts and by agents.</p>
 
 <h2>How it behaves in a script</h2>
-<ul>
-  <li>Progress goes to stderr with a <code>==&gt;</code> prefix. Stdout holds what a script would capture: a URL, a listing, JSON, or the summary a verb ends with (<code>==&gt; task ready</code>, <code>==&gt; stack up</code>). For a bare URL, ask <code>rickyard url</code>.</li>
-  <li>Without a terminal, a question is a refusal and never a guess. <code>DEV_YES=1</code> answers every <code>[Y/n]</code>; <code>reap</code> and <code>doctor --fix</code> also take <code>--yes</code>.</li>
-  <li><code>task</code> stops after making the worktree unless told otherwise, and a shell that only your config asked for is not opened when there is no terminal.</li>
-  <li><code>up --detach</code> starts the launch and returns. <code>up</code> again reattaches to watch it.</li>
-  <li><code>sh</code> passes stdin and stdout through, so pipes work in both directions.</li>
-</ul>
-<pre class="wide"><code><span class="p">$ </span>rickyard task shop fix-login --up --no-shell
+<pre><code><span class="p">$ </span>rickyard task shop fix-login --up --no-shell
 <span class="p">$ </span>rickyard sh shop fix-login -- bin/rails test &gt; test.log
 <span class="p">$ </span>rickyard sh shop fix-login -- psql &lt; dump.sql
 <span class="p">$ </span>rickyard agent shop fix-login -p "Fix the failing login test and open a pull request"</code></pre>
-<p>In the last line everything from the first option on is handed to the agent, so <code>-p</code> is Claude Code's own flag.</p>
+<div class="scroll"><table>
+<tr><td>Output</td><td>Progress goes to stderr with a <code>==&gt;</code> prefix. Stdout holds what a script would capture: a URL, a listing, JSON, or the summary a verb ends with. For a bare URL, ask <code>rickyard url</code>.</td></tr>
+<tr><td>Questions</td><td>Without a terminal, a question is a refusal and never a guess. <code>DEV_YES=1</code> answers every <code>[Y/n]</code>, and <code>reap</code> and <code>doctor --fix</code> also take <code>--yes</code>.</td></tr>
+<tr><td>Shells</td><td><code>task</code> stops after making the worktree unless told otherwise. A shell that only your config asked for is not opened when there is no terminal.</td></tr>
+<tr><td>Waiting</td><td><code>up --detach</code> starts the launch and returns. <code>up</code> again reattaches to watch it.</td></tr>
+<tr><td>Pipes</td><td><code>sh</code> passes stdin and stdout through, so pipes work in both directions.</td></tr>
+<tr><td>Agent options</td><td>Everything from the first option on is handed to the agent, so <code>-p</code> above is Claude Code's own flag.</td></tr>
+</table></div>
 
 <h2>Reading its state</h2>
-<pre><code><span class="p">$ </span>rickyard which                # "shop fix-login" for the directory you stand in
-<span class="p">$ </span>rickyard url shop fix-login   # the preview URL
-<span class="p">$ </span>rickyard ls --json            # every task; format 1, fields are only ever added
-<span class="p">$ </span>rickyard env --json           # what enters a task, without values
-<span class="p">$ </span>rickyard sleep --json         # what is idle</code></pre>
+<pre><code><span class="p">$ </span>rickyard which                <span class="c"># "shop fix-login" for the directory you stand in</span>
+<span class="p">$ </span>rickyard url shop fix-login   <span class="c"># the preview URL</span>
+<span class="p">$ </span>rickyard ls --json            <span class="c"># every task; format 1, fields are only ever added</span>
+<span class="p">$ </span>rickyard env --json           <span class="c"># what enters a task, without values</span>
+<span class="p">$ </span>rickyard sleep --json         <span class="c"># what is idle</span></code></pre>
 <p>For example, the tasks that are ready to put away:</p>
-<pre class="wide"><code><span class="p">$ </span>rickyard ls --json | jq -r '.tasks[] | select(.flags | index("reclaim")) | "\(.project) \(.task)"'</code></pre>
+<pre><code><span class="p">$ </span>rickyard ls --json | jq -r '.tasks[] | select(.flags | index("reclaim")) | "\(.project) \(.task)"'</code></pre>
 <p><code>which</code> gives a script the same name resolution the verbs use, so a wrapper of your own need not reimplement it.</p>
 
 <h2>Scheduled upkeep</h2>
 <p>Three commands are worth running on a schedule, and one after a boot. With cron:</p>
-<pre class="wide"><code># stop stacks nobody has used for 8 hours ([sleep] idle_hours)
+<pre><code><span class="c"># stop stacks nobody has used for 8 hours ([sleep] idle_hours)</span>
 0 * * * *   $HOME/.local/bin/rickyard sleep --apply
 
-# shelve what has merged; delete what has sat on the shelf for 60 days
+<span class="c"># shelve what has merged; delete what has sat on the shelf for 60 days</span>
 30 6 * * *  $HOME/.local/bin/rickyard reap --yes
 40 6 * * 0  $HOME/.local/bin/rickyard reap --expired --yes
 
-# after a boot, serve the previews that are recorded
+<span class="c"># after a boot, serve the previews that are recorded</span>
 @reboot     $HOME/.local/bin/rickyard sync</code></pre>
-<p>Cron runs with a bare environment. If your container runtime needs your login session's (rootless podman usually does), a systemd user timer running the same commands is the better fit.</p>
-<p>None of these delete work. <code>sleep</code> is <code>down</code> and never <code>down --destroy</code>. <code>reap</code> takes only tasks that are finished, clean and pushed, and a failed fetch means nothing in that project is offered. <code>reap --expired</code> is the only line above that removes anything, and only what was already shelved for <code>[reap] shelf_days</code>.</p>
+<p>Of the commands above, only <code>reap --expired</code> removes anything, and only what was already shelved for <code>[reap] shelf_days</code>. <code>sleep</code> is <code>down</code> and never <code>down --destroy</code>. <code>reap</code> takes only tasks that are finished, clean and pushed, and a failed fetch means nothing in that project is offered.</p>
+<p>Cron runs with a bare environment. If your container runtime needs your login session's, as rootless podman usually does, a systemd user timer running the same commands is the better fit.</p>
 <p><code>rickyard sleep --apply --idlest</code> stops the single stack that has been idle longest, even under the threshold. It is for a memory watcher of your own to call when it decides it needs room.</p>
 
 <h2>Plugging your own commands in</h2>
 <p>Your config names commands that rickyard asks at fixed points. The first three get <code>DEV_PROJECT</code>, <code>DEV_SLUG</code> and <code>DEV_WORKTREE</code>.</p>
-<div class="scroll"><table>
+<div class="scroll wide"><table>
 <tr><th>Setting</th><th>Asked</th><th>Its answer</th></tr>
 <tr><td><code>[ls] annotate</code></td><td>per task, by <code>ls</code></td><td>the first line it prints becomes a NOTE column</td></tr>
 <tr><td><code>[reap] veto</code></td><td>before a task is reaped</td><td>a non-zero exit keeps the task</td></tr>
@@ -75,11 +74,11 @@
 <tr><td><code>[doctor] checks</code></td><td>after <code>doctor</code>'s sweep</td><td>a non-zero exit is a finding; its first line is the message</td></tr>
 <tr><td><code>[forge] gh</code></td><td>for every <code>gh</code> call</td><td>a wrapper that picks the right token</td></tr>
 </table></div>
-<pre class="wide"><code>[sleep]
+<pre><code>[sleep]
 busy = "tmux list-panes -a -F '#{pane_current_path}' | grep -q \"^$DEV_WORKTREE\""
 
 [reap]
-veto = "test ! -e \"$DEV_WORKTREE/.keep\""   # a .keep file holds the task back</code></pre>
+veto = "test ! -e \"$DEV_WORKTREE/.keep\""   <span class="c"># a .keep file holds the task back</span></code></pre>
 
 <h2>Project hooks</h2>
 <p>Executable files in a project's <code>.dev/hooks/</code> run on the host, in the worktree, with the task's slug as the first argument and <code>DEV_URL</code>, <code>DEV_HOST</code> and <code>DEV_PORT_&lt;NAME&gt;</code> in the environment. They are covered by trust.</p>
@@ -90,15 +89,15 @@ veto = "test ! -e \"$DEV_WORKTREE/.keep\""   # a .keep file holds the task back<
 <tr><td><code>up</code>, <code>down</code></td><td>as the whole lifecycle, under <code>driver = "script"</code></td></tr>
 </table></div>
 <pre><code>#!/bin/sh
-# .dev/hooks/test: run the suite in the task's container
-shift                                  # the slug; the rest are the caller's arguments
+<span class="c"># .dev/hooks/test: run the suite in the task's container</span>
+shift                                  <span class="c"># the slug; the rest are the caller's arguments</span>
 exec rickyard sh -- bin/rails test "$@"</code></pre>
 
-<p class="next"><a href="index.html">Why rickyard</a><a href="https://github.com/by-de-sine/rickyard#readme">The full reference</a></p>
+<p class="next"><a href="https://github.com/by-de-sine/rickyard#readme">Read the full reference</a><a href="index.html">Overview</a></p>
 </main>
 <footer>
-  rickyard is Apache-2.0. The <a href="https://github.com/by-de-sine/rickyard#readme">README</a> is the full reference;
-  <a href="https://github.com/by-de-sine/rickyard/issues">issues</a> are where to say what did not fit your setup.
+  Apache-2.0. The <a href="https://github.com/by-de-sine/rickyard#readme">README</a> is the full reference.
+  If rickyard did not fit your setup, <a href="https://github.com/by-de-sine/rickyard/issues">open an issue</a>.
 </footer>
 </body>
 </html>
