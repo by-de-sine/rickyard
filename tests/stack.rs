@@ -1085,6 +1085,21 @@ fn compose_reads_the_env_file_wherever_it_is() {
     assert!(!f.calls().contains("--env-file"), "{}", f.calls());
 }
 
+#[test]
+fn git_in_the_container_is_told_where_the_gitconfig_is() {
+    let f = Fixture::new();
+    f.write_config("[agent]\npreset = \"codex\"\n");
+    published_image_project(&f, 24110);
+    let text = |f: &Fixture| f.read(&f.state.join("tasks/alpha--t1/override.yml"));
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    assert!(!text(&f).contains("GIT_CONFIG_GLOBAL"), "{}", text(&f));
+    f.write(&f.home.join(".gitconfig"), "[user]\nname = A\n");
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    let path = f.home.join(".gitconfig");
+    let line = format!("      GIT_CONFIG_GLOBAL: \"{}\"\n", path.display());
+    assert!(text(&f).contains(&line), "{}", text(&f));
+}
+
 /// The stub under podman's name, for what only happens there.
 fn on_podman(f: &Fixture) {
     std::os::unix::fs::symlink(f.bin.join("docker"), f.bin.join("podman")).unwrap();

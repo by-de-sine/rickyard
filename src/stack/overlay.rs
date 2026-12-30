@@ -70,12 +70,16 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
             None => volumes.push(format!("{}:{container}", host_path.display())),
         }
     }
+    let mut gitconfig = None;
     // the agent's config and credentials, at their host paths, and the carry dir
     let agent = crate::agent::for_project(paths, &p.task.project.name);
     if let Ok(agent) = &agent {
         for m in crate::agent::mounts(agent) {
             let ro = if m.ro { ":ro" } else { "" };
             volumes.push(format!("{}:{}{ro}", m.host.display(), m.container));
+            if m.container.ends_with("/.gitconfig") {
+                gitconfig = Some(m.container);
+            }
         }
     }
     // the task's own folder of agent sessions, where the agent looks for
@@ -106,6 +110,12 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
         volumes.push(format!("{}:{inside}:ro", dir.display()));
     }
     let mut app_lines = code_lines;
+    // it is mounted at its host path, and the container's home is another one
+    if let Some(path) = gitconfig {
+        let quoted = serde_json::to_string(&path.replace('$', "$$"))?;
+        app_lines.push("    environment:".to_string());
+        app_lines.push(format!("      GIT_CONFIG_GLOBAL: {quoted}"));
+    }
     app_lines.push("    volumes:".to_string());
     for v in &volumes {
         app_lines.push(volume_line(v)?);

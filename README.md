@@ -528,6 +528,8 @@ env   = { TRACKER_PROJECT = "acme" }
 `agent` runs the command in the task's app container when the project runs
 a compose stack, on the host otherwise, and says which. Its config and
 credentials are mounted at their host paths with `HOME` set to match.
+`sh` keeps the container's own `HOME`; a mounted `~/.gitconfig` is named to
+git there with `GIT_CONFIG_GLOBAL`, so a commit made by hand has your name.
 That directory exists in the container only as the parent of those mounts,
 made by the runtime as root, so on the way in it is handed to the session's
 user: what the agent and its tools keep beside the mounts (a package cache,
