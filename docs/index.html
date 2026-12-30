@@ -7,68 +7,62 @@
 <meta name="description" content="A command-line tool that gives every task its own git worktree, container stack and preview hostname, and starts your coding agent inside it.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Besley:wght@700&amp;family=Instrument+Sans:wght@400;600&amp;family=JetBrains+Mono:wght@400;700&amp;display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="bar">
   <a class="name" href="index.html">rickyard</a>
   <nav aria-label="Pages">
-      <a href="index.html" aria-current="page">Why</a>
-      <a href="workflow.html">Workflow</a>
+      <a href="index.html" aria-current="page">Overview</a>
       <a href="install.html">Install</a>
+      <a href="workflow.html">Workflow</a>
       <a href="automation.html">Automation</a>
       <a href="https://github.com/by-de-sine/rickyard">GitHub</a>
   </nav>
 </header>
 <main>
-
 <h1>One worktree, one stack and one URL for every task.</h1>
-<p class="lede">rickyard is a command-line tool for working on several things in one project at once, by hand or with coding agents, without them sharing a checkout, a database, a port or a browser tab.</p>
+<p class="lede">rickyard is a command-line tool for working on several things in one project at once, by hand or with coding agents. No two tasks share a checkout, a database, a port or a browser tab.</p>
 
-<ul class="yard" aria-label="A project called shop with three tasks">
-  <li class="plain"><div class="rick">main</div>
-    <dl><dt>Integration worktree</dt><dd>~/src/shop/main</dd><dt>Never a task</dt><dd>new tasks branch from the fetched origin, not from here</dd></dl></li>
-  <li><div class="rick">fix-login</div>
-    <dl><dt>Worktree and branch</dt><dd>~/src/shop/fix-login</dd><dt>Stack, on its own ports</dt><dd>web on 42010</dd><dt>Preview</dt><dd>https://shop-fix-login.localhost</dd></dl></li>
-  <li><div class="rick">new-checkout</div>
-    <dl><dt>Worktree and branch</dt><dd>~/src/shop/new-checkout</dd><dt>Stack, on its own ports</dt><dd>web on 42020</dd><dt>Preview</dt><dd>https://shop-new-checkout.localhost</dd></dl></li>
-  <li><div class="rick">try-sqlite</div>
-    <dl><dt>Worktree and branch</dt><dd>~/src/shop/try-sqlite</dd><dt>Stack, on its own ports</dt><dd>web on 42030</dd><dt>Preview</dt><dd>https://shop-try-sqlite.localhost</dd></dl></li>
-</ul>
-<p class="caption">A rickyard is the part of a farm where the ricks, the stacks, are kept.</p>
+<figure class="yard wide" aria-label="A project called shop with three tasks. Each task has its own worktree, its own stack and its own preview URL.">
+  <p class="root">~/src/shop/<span>one project</span></p>
+  <ul>
+    <li class="main"><b>main</b><span>The integration worktree. It is never a task, and new tasks branch from the fetched origin, not from here.</span></li>
+    <li><b>fix-login</b><span data-is="Worktree and branch">~/src/shop/fix-login</span><span data-is="Stack, on its own ports">web on 42010</span><span data-is="Preview">https://shop-fix-login.localhost</span></li>
+    <li><b>new-checkout</b><span data-is="Worktree and branch">~/src/shop/new-checkout</span><span data-is="Stack, on its own ports">web on 42020</span><span data-is="Preview">https://shop-new-checkout.localhost</span></li>
+    <li><b>try-sqlite</b><span data-is="Worktree and branch">~/src/shop/try-sqlite</span><span data-is="Stack, on its own ports">web on 42030</span><span data-is="Preview">https://shop-try-sqlite.localhost</span></li>
+  </ul>
+  <figcaption>A rickyard is the part of a farm where the ricks, the stacks, are kept.</figcaption>
+</figure>
 
-<h2>The problem</h2>
-<p>A checkout holds one branch. A compose file publishes one port 3000 and owns one database volume. That is fine for one piece of work at a time, and it stops being fine when a review comes in while a migration is half written, or when three agents are each working on a different issue.</p>
-<p>Git worktrees solve the checkout. They do not solve the rest: each worktree still needs its own containers, ports that do not collide, an env file that says which ports it got, a URL you can tell apart from the others, and somebody to clean all of it up afterwards.</p>
+<h2>Install it</h2>
+<pre><code><span class="p">$ </span>curl -fsSL https://raw.githubusercontent.com/by-de-sine/rickyard/main/install.sh | sh</code></pre>
+<p>One static binary for Linux and macOS. It drives <code>git</code>, <code>docker</code> or <code>podman</code>, and <code>caddy</code>, which you install yourself. <a href="install.html">Install</a> covers those, your config and the short manifest a project needs.</p>
 
-<h2>What rickyard does about it</h2>
-<p>You name a task. rickyard resolves which task you mean from what you typed and where you stand, then acts on its worktree, its stack or its pull request.</p>
-<pre class="wide"><code><span class="p">$ </span>rickyard task shop fix-login     # a worktree on a new branch, cut from the fetched origin
-<span class="p">$ </span>rickyard up                      # its stack, on its own ports, at its own hostname
-<span class="p">$ </span>rickyard agent                   # your coding agent, inside the task's container
-<span class="p">$ </span>rickyard ls                      # every task: state, pull request, preview, what needs attention
-<span class="p">$ </span>rickyard reap                    # put away what has merged</code></pre>
-<ul>
-  <li><strong>The project says how it comes up, once.</strong> A <code>.dev/stack.toml</code> committed with the project names its compose files, its ports and its provisioning steps. Every task and every teammate uses the same description.</li>
-  <li><strong>Each task gets its own of everything.</strong> Ports are allocated per task and written into its env file. The preview hostname is <code>&lt;project&gt;-&lt;task&gt;</code>, served over HTTPS by a Caddy that rickyard runs for this alone.</li>
-  <li><strong>The agent runs where the toolchain is.</strong> <code>rickyard agent</code> starts Claude Code, Codex or any command you configure inside the task's app container, with your login mounted and the secrets you chose for that project. One project's secrets never enter another project's task.</li>
-  <li><strong>Finishing is part of the tool.</strong> <code>ls</code> reads git and the pull request to say whether a task is <code>active</code>, in <code>review</code>, <code>merged</code>, <code>abandoned</code> or <code>empty</code>. <code>reap</code> stops and shelves what is finished and deletes nothing until you say so. <code>sleep</code> stops stacks nobody has used. <code>doctor</code> finds the leftovers.</li>
-  <li><strong>A cloned repository is not you.</strong> Hooks and compose files run only after you approve their exact contents, the way <a href="https://direnv.net">direnv</a> does it. There is no sandbox, and the README says so.</li>
-</ul>
+<h2>Five commands cover a task</h2>
+<div class="scroll wide"><table class="cmds">
+<tr><td><code>rickyard task shop fix-login</code></td><td>Makes a worktree on a new branch, cut from the freshly fetched origin.</td></tr>
+<tr><td><code>rickyard up</code></td><td>Brings up the task's stack on its own ports and serves it at its own HTTPS hostname.</td></tr>
+<tr><td><code>rickyard agent</code></td><td>Starts Claude Code, Codex or any command you configure inside the task's container, with your login and that project's secrets and no other project's.</td></tr>
+<tr><td><code>rickyard ls</code></td><td>Lists every task: whether it is active, in review or merged, its pull request, its preview, and what needs attention.</td></tr>
+<tr><td><code>rickyard reap</code></td><td>Stops and shelves what has merged. Nothing is deleted until you say so.</td></tr>
+</table></div>
+<p><a href="workflow.html">Workflow</a> follows one task from start to merge. <a href="automation.html">Automation</a> covers scripts, cron and hooks.</p>
 
-<h2>What it is not</h2>
-<p>It does not orchestrate agents, schedule anything, or keep a record of your work. It is one static binary that drives <code>git</code>, <code>docker</code> or <code>podman</code>, and <code>caddy</code> as subprocesses. A project without containers still gets worktrees, <code>ls</code> and <code>reap</code>; a project that runs a host process instead of compose supplies two hook scripts.</p>
+<h2>Why worktrees alone are not enough</h2>
+<p>A checkout holds one branch, and a compose file publishes one port 3000 and owns one database volume. Git worktrees solve the checkout. Each worktree still needs its own containers, ports that do not collide, an env file that says which ports it got, a URL you can tell apart from the others, and somebody to clean all of it up afterwards. rickyard does those.</p>
 
-<h2>Where it stands</h2>
-<p>Version 0.1. It has been used daily by one person on one Linux machine with rootless podman and Claude Code. The macOS build passes the same test suite in CI against stub container runtimes, and has not been used for real work. Docker and the Codex preset are in the same position.</p>
-<p>That is a small sample, and some defaults will turn out to be one person's habits. If something does not fit how you work, <a href="https://github.com/by-de-sine/rickyard/issues">open an issue</a>: adjusting it for a second and third setup is the point of publishing it.</p>
+<h2>Before you rely on it</h2>
+<p>A project describes its stack once, in a <code>.dev/stack.toml</code> committed with it. Those files and its hooks run on your machine, so rickyard runs them only after you approve their exact contents, the way <a href="https://direnv.net">direnv</a> does. There is no sandbox.</p>
+<p>It does not orchestrate agents, schedule anything or keep a record of your work.</p>
+<p>This is version 0.1, used daily by one person on one Linux machine with rootless podman and Claude Code. macOS, Docker and the Codex preset pass the test suite against stubs and have not done real work yet. If a default does not fit how you work, <a href="https://github.com/by-de-sine/rickyard/issues">open an issue</a>.</p>
 
-<p class="next"><a href="workflow.html">Next: a day's workflow</a><a href="install.html">Install</a></p>
+<p class="next"><a href="install.html">Install rickyard</a><a href="workflow.html">See a day's workflow</a></p>
 </main>
 <footer>
-  rickyard is Apache-2.0. The <a href="https://github.com/by-de-sine/rickyard#readme">README</a> is the full reference;
-  <a href="https://github.com/by-de-sine/rickyard/issues">issues</a> are where to say what did not fit your setup.
+  Apache-2.0. The <a href="https://github.com/by-de-sine/rickyard#readme">README</a> is the full reference.
+  If rickyard did not fit your setup, <a href="https://github.com/by-de-sine/rickyard/issues">open an issue</a>.
 </footer>
 </body>
 </html>
