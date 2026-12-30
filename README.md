@@ -9,7 +9,7 @@ as a single static binary, drives `git`, `docker`/`podman` and `docker compose`
 as subprocesses, and keeps everything a team would want to share in a
 manifest committed with the project.
 
-**Status:** 0.1, in daily use on the Linux box it grew up on (rootless podman,
+**Status:** 0.2, in daily use on the Linux box it grew up on (rootless podman,
 a Rails app with compose, a Vite site run by hooks). The macOS build passes
 the same test suite in CI, against stub container runtimes. The `codex` agent
 preset has not been used on real work yet. Licensed under Apache-2.0.
