@@ -1,4 +1,4 @@
-//! Slice 1: layout, task creation, resolution, trust, `ls`, `complete`.
+//! Layout, task creation, resolution, trust, `ls`, `complete`.
 
 mod fixture;
 

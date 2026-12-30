@@ -1,6 +1,5 @@
-//! The lifecycle of a task, and what needs attention. This is the part
-//! nobody else has, and it depends only on git, the route records and one
-//! forge call per project.
+//! The lifecycle of a task, and what needs attention. It depends only on
+//! git, the route records and one forge call per project.
 //!
 //! Lifecycle word, first rule that fits: `merged`, `abandoned` (PR closed,
 //! not merged), `review` (PR open), `active` (commits ahead of the base, or
@@ -344,7 +343,7 @@ fn classify(pr: Option<PrState>, ahead: Option<u32>, dirty: bool) -> State {
 }
 
 /// `[ls] annotate = "<command>"`: one line of the user's own per task, run
-/// with `DEV_PROJECT`/`DEV_SLUG`/`DEV_WORKTREE`. The seam a ledger hangs on.
+/// with `DEV_PROJECT`/`DEV_SLUG`/`DEV_WORKTREE`. Where a user's own record of a task (a note, a ticket) shows up in `ls`.
 fn annotate(paths: &Paths, task: &Task) -> Option<String> {
     let cmd = paths.user.ls.annotate.as_ref()?;
     let out = Command::new("sh")
@@ -363,8 +362,8 @@ fn annotate(paths: &Paths, task: &Task) -> Option<String> {
 /// `[reap] veto = "<command>"`: exit non-zero to keep a row, run with
 /// `DEV_PROJECT`/`DEV_SLUG`/`DEV_WORKTREE` and the lifecycle word in
 /// `DEV_LIFECYCLE` (not `DEV_STATE`: that is the state directory, and a veto
-/// command that calls this tool must not move it). The seam a handoff ledger
-/// hangs on.
+/// command that calls this tool must not move it). Where a user's own record
+/// of unfinished business can hold a task back.
 pub fn vetoed(paths: &Paths, row: &Row) -> Option<String> {
     let cmd = paths.user.reap.veto.as_ref()?;
     let out = match Command::new("sh")

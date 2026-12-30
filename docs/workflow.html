@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rickyard: a day's workflow</title>
+<meta name="description" content="Start a task, bring up its stack, work in it with an agent, and put it away after the pull request merges.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <a class="name" href="index.html">rickyard</a>
+  <nav aria-label="Pages">
+      <a href="index.html">Why</a>
+      <a href="workflow.html" aria-current="page">Workflow</a>
+      <a href="install.html">Install</a>
+      <a href="automation.html">Automation</a>
+      <a href="https://github.com/by-de-sine/rickyard">GitHub</a>
+  </nav>
+</header>
+<main>
+
+<h1>A day's workflow</h1>
+<p class="lede">From a new task to a merged pull request and a clean machine. This assumes rickyard is <a href="install.html">installed</a> and the project has a <code>.dev/stack.toml</code>.</p>
+
+<ol class="steps">
+<li><h2>Start a task</h2>
+<pre><code><span class="p">$ </span>rickyard task shop fix-login</code></pre>
+<p>This fetches, then makes the worktree <code>~/src/shop/fix-login</code> on a new branch <code>fix-login</code> cut from the remote's default branch. Your local <code>main</code> may be stale, so it is never the starting point. If the branch already exists, locally or on origin, it is checked out as it is, so the same command returns to a task or picks up someone else's branch. A project with no origin starts from its local branch and says so.</p>
+<p>Inside the project directory, <code>rickyard task fix-login</code> is enough. With <code>--up --shell</code>, or <code>[task] up = true</code> and <code>shell = true</code> in your config, it goes on to start the stack and leaves you in the worktree.</p>
+</li>
+
+<li><h2>Bring its stack up</h2>
+<pre><code><span class="p">$ </span>cd ~/src/shop/fix-login
+<span class="p">$ </span>rickyard up
+<span class="p">$ </span>rickyard url
+<span class="o">https://shop-fix-login.localhost</span></code></pre>
+<p><code>up</code> allocates the task's ports, writes them into its env file, runs <code>compose up --build</code>, then the project's provisioning steps and its server, and waits for the readiness check. It runs detached: Ctrl-C stops the watching and never the stack, and <code>up</code> again reattaches.</p>
+<p>The first time a project's files are about to execute, rickyard refuses and names them. Read them, then approve:</p>
+<pre><code><span class="p">$ </span>rickyard trust</code></pre>
+<p>Later tasks whose <code>.dev/</code> and compose files match what you approved come up without asking. A changed file asks again.</p>
+</li>
+
+<li><h2>Work in it</h2>
+<pre><code><span class="p">$ </span>rickyard agent              # your agent, in the app container
+<span class="p">$ </span>rickyard agent --resume     # options go to the agent
+<span class="p">$ </span>rickyard sh                 # a shell in the app container
+<span class="p">$ </span>rickyard sh -- bin/setup    # or one command
+<span class="p">$ </span>rickyard test
+<span class="p">$ </span>rickyard logs</code></pre>
+<p>Each task keeps its own agent sessions, so <code>--resume</code> offers this task's conversations and nobody else's. <code>test</code>, <code>logs</code> and <code>restart</code> run the project's hook of that name when it has one.</p>
+</li>
+
+<li><h2>Open a pull request</h2>
+<p>That part is yours: commit, push and open it however you usually do. rickyard only reads it, matching the pull request to the task by branch and head commit.</p>
+</li>
+
+<li><h2>See everything at once</h2>
+<pre class="wide"><code><span class="p">$ </span>rickyard ls
+<span class="o">PROJECT  TASK          BRANCH        STATE   PR   PREVIEW  FLAGS</span>
+<span class="o">shop     fix-login     fix-login     review  #41  up</span>
+<span class="o">shop     new-checkout  new-checkout  active  -    up       unpushed</span>
+<span class="o">shop     try-sqlite    try-sqlite    merged  #38  up       reclaim</span></code></pre>
+<div class="scroll"><table>
+<tr><th>State</th><th>Means</th></tr>
+<tr><td><code>empty</code></td><td>no commits and nothing uncommitted</td></tr>
+<tr><td><code>active</code></td><td>commits ahead of the base, or uncommitted work</td></tr>
+<tr><td><code>review</code></td><td>its pull request is open</td></tr>
+<tr><td><code>merged</code></td><td>its pull request merged</td></tr>
+<tr><td><code>abandoned</code></td><td>its pull request closed without merging</td></tr>
+</table></div>
+<p>Flags say what needs attention: <code>dirty</code>, <code>unpushed</code>, <code>preview-down</code>, <code>asleep</code>, <code>quiet</code> (no commit in two weeks), <code>detached</code>, <code>no-github</code>, and <code>reclaim</code> for a task that is finished and safe to put away. A task with uncommitted or unpushed work is never flagged <code>reclaim</code>.</p>
+</li>
+
+<li><h2>Put finished tasks away</h2>
+<pre><code><span class="p">$ </span>rickyard reap</code></pre>
+<p><code>reap</code> offers only <code>reclaim</code> rows. It stops the stack and shelves the task: the worktree, the branch and the volumes stay, and the task drops off <code>ls</code>. "Finished" is sometimes a wrong guess, so this is the step that can be undone. <code>rickyard unreap</code>, or simply <code>task</code>, <code>up</code>, <code>sh</code> or <code>agent</code> on it, brings it back.</p>
+<p>Deleting is a second command:</p>
+<pre><code><span class="p">$ </span>rickyard reap --expired     # what has sat on the shelf for 60 days and is still finished
+<span class="p">$ </span>rickyard reap --destroy     # any finished task, now</code></pre>
+<p>Both remove the stack and its volumes, the worktree, and the branch when it merged or was empty.</p>
+</li>
+</ol>
+
+<h2>Saying which task</h2>
+<p>Every verb that takes names takes them the same way.</p>
+<div class="scroll"><table>
+<tr><th>You type</th><th>It means</th></tr>
+<tr><td><code>sh shop fix-login</code></td><td>exactly that task</td></tr>
+<tr><td><code>sh fix-login</code></td><td>the task <code>fix-login</code>, if exactly one project has it</td></tr>
+<tr><td><code>sh shop</code></td><td><code>shop</code>'s only task, after asking; a list if it has several</td></tr>
+<tr><td><code>sh</code></td><td>the worktree you stand in</td></tr>
+</table></div>
+<p>An ambiguous name is refused with the choices listed. <code>task</code> is the exception: it can create, so it never searches other projects for a slug.</p>
+
+<h2>When memory runs short</h2>
+<pre><code><span class="p">$ </span>rickyard sleep            # which stacks nobody has used for 8 hours
+<span class="p">$ </span>rickyard sleep --apply    # stop them; volumes, ports and worktrees stay
+<span class="p">$ </span>rickyard doctor           # stale work, stray files, orphaned stacks, dangling images</code></pre>
+<p>A sleeping stack wakes on the next <code>up</code>, <code>sh</code> or <code>agent</code>. <code>doctor</code> changes nothing without <code>--fix</code>.</p>
+
+<p class="next"><a href="install.html">Next: install</a><a href="automation.html">Automation</a></p>
+</main>
+<footer>
+  rickyard is Apache-2.0. The <a href="https://github.com/by-de-sine/rickyard#readme">README</a> is the full reference;
+  <a href="https://github.com/by-de-sine/rickyard/issues">issues</a> are where to say what did not fit your setup.
+</footer>
+</body>
+</html>

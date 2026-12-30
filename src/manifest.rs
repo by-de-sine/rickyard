@@ -1,7 +1,7 @@
 //! `.dev/stack.toml`, the project manifest, committed with the project so a
-//! team shares one description of how its stack comes up. What the
-//! per-project helpers all had in common is declared here; what they did
-//! not stays a script in `.dev/hooks/`.
+//! team shares one description of how its stack comes up. What
+//! most stacks have in common is declared here; what is one project's own
+//! stays a script in `.dev/hooks/`.
 //!
 //! Reading the manifest executes nothing. Anything that does execute it
 //! checks the trust approvals first (see `trust.rs`).

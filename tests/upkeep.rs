@@ -1,4 +1,4 @@
-//! Slice 5: what moved over from the first tool. `which` and `sync`; the
+//! Upkeep and the user's seams. `which` and `sync`; the
 //! `gh` command prefix; `reap --empty-after` and what is kept of a
 //! destroyed task's agent sessions; `sleep`; `doctor` and its user checks;
 //! the carry list; `share`.

@@ -14,6 +14,15 @@ a Rails app with compose, a Vite site run by hooks). The macOS build passes
 the same test suite in CI, against stub container runtimes. The `codex` agent
 preset has not been used on real work yet. Licensed under Apache-2.0.
 
+**Docs:** <https://by-de-sine.github.io/rickyard/> has the short version:
+[why](https://by-de-sine.github.io/rickyard/), a
+[day's workflow](https://by-de-sine.github.io/rickyard/workflow.html),
+[installation](https://by-de-sine.github.io/rickyard/install.html) and
+[automation](https://by-de-sine.github.io/rickyard/automation.html). This
+README is the reference. It has been used by one person on one machine so
+far, so reports of where it does not fit yours are what it needs most: see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## What it is
 
 The model every verb operates on:
@@ -101,7 +110,7 @@ rickyard task shop fix-login
 | `sh [-- cmd…]` | a shell, or a command, in the task's app container when it has one, on the host otherwise |
 | `agent [-- args]` | the configured coding agent, in the container or on the host, the rest of the line passed through |
 | `copy [file]` | a file (or stdin) to the terminal clipboard over OSC 52 |
-| `reap [--list] [--yes] [--expired\|--destroy] [--empty-after days] [<project>] [<task>]` | put finished tasks away: stop the stack and shelve; nothing is deleted unless `--expired` or `--destroy` says so |
+| `reap [--list] [--yes] [--expired\|--destroy] [--shelf-days days] [--empty-after days] [<project>] [<task>]` | put finished tasks away: stop the stack and shelve; nothing is deleted unless `--expired` or `--destroy` says so |
 | `unreap [<project>] [<task>]` | take a shelved task back |
 | `trust [<project>] [<task>] [--check]` | approve a worktree's `.dev/` and compose files to execute |
 | `secret set [--shared \| <project>] <NAME>` / `secret ls [<project>]` / `secret rm [--shared \| <project>] <NAME>` | store a secret without editing config (the value from stdin, or a prompt that does not echo), list what a project's tasks get and how each task holds it, remove a stored one; never prints a value |
@@ -129,8 +138,8 @@ Resolution is pure logic over the names you typed, `$PWD` and the root:
 A slug held by two projects is refused with both spellings listed. `DEV_YES=1`
 answers the `[Y/n]` for scripts; when stdin is not a terminal the prompt is
 a refusal, not a guess. Names stop at the first `-` option, and everything
-after belongs to the subcommand (`agent 404 --resume` hands `--resume` to
-the agent; `sh 404 -- make test` runs `make`).
+after belongs to the subcommand (`agent fix-login --resume` hands `--resume` to
+the agent; `sh fix-login -- make test` runs `make`).
 
 `main`, `master` and dot-directories are never tasks: they are excluded from
 inference and from listings, and still reachable when named outright
@@ -298,8 +307,8 @@ Without a terminal the whole log is relayed as it grows.
 `agent` ask for the state: `running` proceeds; `created` names the
 down-and-up cure (a rootless podman wedge, but the message costs nothing on
 Docker); anything else names `up`. Exec gets `-it` only when there is a
-terminal and `-i` alone otherwise, so `rickyard sh 404 -- make test > out.txt`
-and `rickyard sh 404 -- psql < dump.sql` both work. One exception to "names
+terminal and `-i` alone otherwise, so `rickyard sh fix-login -- make test > out.txt`
+and `rickyard sh fix-login -- psql < dump.sql` both work. One exception to "names
 `up`": a stack that `sleep` stopped is woken first, since nobody asked for it
 to be down. Variables reach the session as a bare `-e NAME`, with the value
 in the environment of the `docker` or `podman` client, which fills it in, so
@@ -831,8 +840,8 @@ admin   = "localhost:2020"        # rickyard's Caddy, never one you share
 # [carry.<name>]                                       # what of yours goes into every project's containers: see "The carry list"
 ```
 
-Environment overrides, inherited from the original tool name and all, which
-the tests rely on:
+Environment overrides. They keep the `DEV_` prefix of the tool's first name
+(see [Name](#name)); the tests use them to build throwaway roots:
 
 | variable | overrides |
 |---|---|
@@ -861,23 +870,23 @@ keeps working.
 
 ## What it deliberately does not do
 
-The original grew up on one box run by one owner with unattended agents, a
-live ledger and a page reading it. Those parts would be dead weight or a
-liability in a team tool, so they are out, and each leaves a seam:
+rickyard replaced a script that also ran one particular machine. What was
+about that machine stayed out, and each item leaves a place to attach your
+own:
 
-- **A ledger of open loops, handoffs and status files.** A team has an issue
-  tracker. The seams: `[reap] veto` is consulted before a row is reaped, and
-  `[ls] annotate` appends a column. Anyone can rebuild a ledger on those.
+- **A record of open work, handoffs or status.** A team has an issue
+  tracker. `[reap] veto` is asked before a row is reaped and `[ls] annotate`
+  adds a column, so a record kept elsewhere can hold a task back or show up
+  beside it.
 - **A status page and notifications.** `ls --json` is the stable document to
   write one against, and `which` gives a script the same task inference the
-  verbs use, so a ledger's own commands need not reimplement it.
-- **Terminal multiplexer integration** (tab renaming, pane matching). A plugin
-  at most; the `agent` field in `ls` stays null until one fills it, and
-  `[sleep] busy` is where one says a stack is in use.
-- **Deploying from a checkout, serving a box's other sites or the bundles
-  `share` writes, basic auth, file serving, firewall posture.**
-  Infrastructure of a box, not of the tool. rickyard's Caddy serves previews
-  only.
+  verbs use.
+- **Terminal multiplexer integration** (tab renaming, pane matching). The
+  `agent` field in `ls --json` stays null until something fills it, and
+  `[sleep] busy` is where a multiplexer says a stack is in use.
+- **Deploying, serving anything but previews, basic auth, firewall
+  posture.** rickyard's Caddy serves previews only; the bundles `share`
+  writes are yours to host.
 - **A timer, a memory watcher, a wake-on-visit page.** `sleep` is a verb;
   when to run it, and what a visitor to a sleeping preview sees, are the
   machine's.
@@ -887,16 +896,14 @@ liability in a team tool, so they are out, and each leaves a seam:
   `[projects.<name>.carry]` are the mechanism; the entries are yours.
 - **Reading agent conversations.** Session folders are mounted, dated by
   modification time, and moved on delete. Nothing opens one.
-- **A per-owner token store and credential routing.** Replaced by the explicit
-  `[secrets]` and `[projects.<name>.secrets]` maps in user config, and
-  `[forge] gh` for a wrapper that already does the routing.
-- **Per-project middles** (secret key generation, host lists, database
-  version pins, service-specific refusals). Exactly what `.dev/hooks/` is
-  for, in that project's own repository.
-- **`main` as a production checkout** with a timer pulling it. The
-  branch-from-fetched-tip rule ports; the reason does not need to.
-- **Sibling repository mounts** into every container. `[stack] mounts` covers
-  it; the specific mount is the project's.
+- **A token store that picks credentials by repository owner.** The
+  explicit `[secrets]` and `[projects.<name>.secrets]` maps replace it, and
+  `[forge] gh` takes a wrapper that already does the picking.
+- **Steps only one project needs** (generating a key, pinning a database
+  version, refusing a service). That is what `.dev/hooks/` is for, in that
+  project's own repository.
+- **Mounting sibling repositories into every container.** `[stack] mounts`
+  covers it; which mount is the project's to say.
 
 ## Where the seams are
 
@@ -906,7 +913,7 @@ loading: the **runtime** (podman or docker, chosen by probing sockets), the
 (GitHub; none). Hook scripts
 in `.dev/hooks/` are the language-agnostic extension point, and the user
 config's commands are where a machine plugs in: `[ls] annotate` and `[reap]
-veto` for a ledger, `[sleep] busy` for whatever knows a stack is in use,
+veto` for your own record of tasks, `[sleep] busy` for whatever knows a stack is in use,
 `[doctor] checks` for its own health, `[forge] gh` for its credentials,
 `[carry]` for what its containers need.
 
@@ -935,6 +942,12 @@ nothing of yours leaks in. CI runs it on Linux and macOS.
 A release is a tag: set `version` in `Cargo.toml`, merge, then push `v<that
 version>`. `.github/workflows/release.yml` refuses a tag that is not the
 version, builds the four binaries and publishes them with `SHA256SUMS`.
+
+## Contributing
+
+Issues and pull requests are welcome, and the most useful one right now is
+"I tried it on my setup and this did not fit". [CONTRIBUTING.md](CONTRIBUTING.md)
+says what to include and how the tests run.
 
 ## Name
 

@@ -1,6 +1,7 @@
-//! Slice 2: the stack engine against a stub runtime whose container state
-//! is a file: trust gate, compose lifecycle, ports, env, override, hooks,
-//! the detached launch and its watcher, container entry, routes, Caddy, secrets, and the script driver.
+//! The stack engine against a stub runtime whose container state is a
+//! file: trust gate, compose lifecycle, ports, env, override, hooks, the
+//! detached launch and its watcher, container entry, routes, Caddy,
+//! secrets, and the script driver.
 
 mod fixture;
 

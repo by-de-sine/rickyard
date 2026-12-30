@@ -1,4 +1,4 @@
-//! Slice 6: what enters a task, in two layers. Shared settings (top-level
+//! What enters a task, in two layers. Shared settings (top-level
 //! `[secrets]`, `[carry.*]`, `[agent]`) reach every project's tasks; a
 //! project's own (`[projects.<name>.*]`) reach only that project's, on top
 //! and winning by name.

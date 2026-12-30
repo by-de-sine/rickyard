@@ -131,7 +131,7 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
         return Ok(cli::flags(&t.verb, t.names.first().map(String::as_str)));
     }
     let first = || -> Result<Vec<String>> {
-        // a project, or any task slug: `agent 404` is as complete as `agent acme 404`
+        // a project, or any task slug: `agent fix-login` is as complete as `agent acme fix-login`
         let mut set: BTreeSet<String> = project_names(paths)?.into_iter().collect();
         set.extend(task_slugs(paths, None)?);
         Ok(set.into_iter().collect())
