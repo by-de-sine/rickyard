@@ -224,6 +224,7 @@ td:first-child code { white-space: nowrap; }
 }
 .flow b.plain { font: 0.9rem/1 var(--text); background: none; }
 .flow b.plain code { background: none; padding: 0; }
+.flow b.off { background: none; }
 .flow b.end { background: none; border-style: dashed; }
 .flow i {
   position: relative;

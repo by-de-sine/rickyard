@@ -30,10 +30,10 @@
   <li><i>you commit</i><b>active</b></li>
   <li><i>you open a pull request</i><b>review</b></li>
   <li><i>it merges</i><b>merged</b></li>
-  <li><i><code>rickyard reap</code></i><b>shelved</b></li>
+  <li><i><code>rickyard reap</code></i><b class="off">shelved</b></li>
   <li><i><code>rickyard reap --expired</code></i><b class="end">deleted</b></li>
 </ol>
-<p class="aside">The words in boxes are what <code>rickyard ls</code> calls a task. rickyard reads git and the pull request to pick one; you never set it.</p>
+<p class="aside">The four filled boxes are states that <code>rickyard ls</code> prints. rickyard reads git and the pull request to pick one; you never set it. A shelved task keeps its state and drops off the list, and <code>ls --all</code> still shows it.</p>
 
 <ol class="steps">
 <li><h2>Start a task</h2>

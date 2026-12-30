@@ -60,7 +60,7 @@
 
 <span class="c"># after a boot, serve the previews that are recorded</span>
 @reboot     $HOME/.local/bin/rickyard sync</code></pre>
-<p>Only <code>reap --expired</code> removes anything, and only what was already shelved for <code>[reap] shelf_days</code>. <code>sleep</code> is <code>down</code> and never <code>down --destroy</code>. <code>reap</code> takes only tasks that are finished, clean and pushed, and a failed fetch means nothing in that project is offered.</p>
+<p>Of the commands above, only <code>reap --expired</code> removes anything, and only what was already shelved for <code>[reap] shelf_days</code>. <code>sleep</code> is <code>down</code> and never <code>down --destroy</code>. <code>reap</code> takes only tasks that are finished, clean and pushed, and a failed fetch means nothing in that project is offered.</p>
 <p>Cron runs with a bare environment. If your container runtime needs your login session's, as rootless podman usually does, a systemd user timer running the same commands is the better fit.</p>
 <p><code>rickyard sleep --apply --idlest</code> stops the single stack that has been idle longest, even under the threshold. It is for a memory watcher of your own to call when it decides it needs room.</p>
 
