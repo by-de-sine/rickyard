@@ -25,7 +25,7 @@ use crate::runtime::Runtime;
 use crate::ui;
 
 /// Where carried binaries live on the host, and where they are mounted.
-pub const CARRY_MOUNT: &str = "/opt/offshoot/carry";
+pub const CARRY_MOUNT: &str = "/opt/rickyard/carry";
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct AgentConfig {
@@ -412,7 +412,7 @@ pub fn carry(paths: &Paths, agent: &Agent, runtime: &Runtime, container: &str) -
                     .map(|i| format!("; to update it inside, run `{i}`"))
                     .unwrap_or_default()
             ));
-            // a copy an older offshoot left at the top of the carry
+            // a copy an older rickyard left at the top of the carry
             // directory is on this container's PATH, and cannot run here
             if let Some(name) = binary.file_name().and_then(|n| n.to_str()) {
                 let dir = carry_dir(paths);
@@ -445,7 +445,7 @@ pub fn carry(paths: &Paths, agent: &Agent, runtime: &Runtime, container: &str) -
     Ok(Carried::Ready)
 }
 
-/// Also carry this very binary, so `offshoot copy` works from inside.
+/// Also carry this very binary, so `rickyard copy` works from inside.
 pub fn carry_self(paths: &Paths) -> Result<()> {
     let exe = std::env::current_exe()?;
     let dir = carry_dir(paths);
@@ -522,7 +522,7 @@ mod claude_preset_tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("offshoot-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("rickyard-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

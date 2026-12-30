@@ -163,7 +163,7 @@ pub fn up(
 }
 
 /// Set on `[serve]`'s process, and so inherited by everything it starts.
-const SERVE_MARKER: &str = "OFFSHOOT_SERVE";
+const SERVE_MARKER: &str = "RICKYARD_SERVE";
 
 /// Stop every process in the container carrying `marker` in its environment:
 /// TERM, ten seconds, then KILL. Found through `/proc`, so a pid reused in a

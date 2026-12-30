@@ -139,7 +139,7 @@ fn agent_enters_the_container_and_carries_the_host_binary_in() {
         .args(["agent", "alpha", "t1"])
         .assert()
         .failure()
-        .stderr(contains("has no app container").and(contains("offshoot up alpha t1")));
+        .stderr(contains("has no app container").and(contains("rickyard up alpha t1")));
     f.cmd()
         .args(["up", "alpha", "t1"])
         .assert()
@@ -155,7 +155,7 @@ fn agent_enters_the_container_and_carries_the_host_binary_in() {
         "{override_text}"
     );
     assert!(
-        override_text.contains(":/opt/offshoot/carry:ro\""),
+        override_text.contains(":/opt/rickyard/carry:ro\""),
         "{override_text}"
     );
     assert!(!override_text.contains("missing.json"), "{override_text}");
@@ -183,8 +183,8 @@ fn agent_enters_the_container_and_carries_the_host_binary_in() {
     assert!(stdout.contains("env=yes"), "{stdout}");
     assert!(
         stdout.contains(&format!(
-            "path=/opt/offshoot/carry-project/{p}:/opt/offshoot/carry-project:\
-             /opt/offshoot/carry/{p}:/opt/offshoot/carry:",
+            "path=/opt/rickyard/carry-project/{p}:/opt/rickyard/carry-project:\
+             /opt/rickyard/carry/{p}:/opt/rickyard/carry:",
             p = host_platform().replace(' ', "-")
         )),
         "the carried copies come first, the project's own ahead: {stdout}"
@@ -197,7 +197,7 @@ fn agent_enters_the_container_and_carries_the_host_binary_in() {
     assert!(carry.join("fake-agent").is_file());
     assert_eq!(f.read(&carry.join("fake-agent.version")).trim(), "1.2.3");
     assert!(
-        carry.join("offshoot").is_file(),
+        carry.join("rickyard").is_file(),
         "the tool itself rides along for `copy`"
     );
 
@@ -243,7 +243,7 @@ fn carry_is_skipped_when_the_container_is_another_platform() {
                     "run `curl -fsSL https://example.invalid/install | sh`",
                 )),
         )
-        .stdout(contains("path=/opt/offshoot/carry").not());
+        .stdout(contains("path=/opt/rickyard/carry").not());
     assert!(!f.state.join("carry/fake-agent").exists());
 }
 

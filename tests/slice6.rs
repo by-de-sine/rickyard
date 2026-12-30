@@ -209,7 +209,7 @@ fn a_projects_carry_entries_reach_only_its_tasks_and_replace_shared_ones_by_name
     let alpha_dir = f.state.join("carry-projects/alpha");
     assert!(
         ours.contains(&format!(
-            "{}:/opt/offshoot/carry-project:ro",
+            "{}:/opt/rickyard/carry-project:ro",
             alpha_dir.display()
         )),
         "{ours}"
@@ -223,7 +223,7 @@ fn a_projects_carry_entries_reach_only_its_tasks_and_replace_shared_ones_by_name
             .env("ALPHA_MODE", "alpha")
             .args(["sh", "alpha", "t1", "--", "sh", "-c", probe]),
     );
-    assert!(out.contains("path=/opt/offshoot/carry-project"), "{out}");
+    assert!(out.contains("path=/opt/rickyard/carry-project"), "{out}");
     assert!(out.contains("mode=alpha"), "{out}");
     let login = f.home.join(".tracker/auth.json");
     assert_eq!(f.read(&login), "{\"who\":\"alpha\"}\n");
@@ -369,7 +369,7 @@ fn a_rotated_source_reaches_the_env_file_but_a_hand_edit_is_kept() {
     up();
     let env = || f.read(&t.join(".env"));
     assert!(env().contains("TOKEN=v1\n"), "{}", env());
-    // rotated: what offshoot wrote follows
+    // rotated: what rickyard wrote follows
     f.write(&source, "v2\n");
     up().stderr(contains(
         "updated TOKEN in .env: its source changed (file:token (project))",

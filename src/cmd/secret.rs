@@ -135,7 +135,7 @@ fn rm(paths: &Paths, ctx: &Ctx, args: SecretNameArgs) -> Result<()> {
         }
         Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
     }
-    ui::note("env files keep what was seeded; offshoot never removes a key from one");
+    ui::note("env files keep what was seeded; rickyard never removes a key from one");
     Ok(())
 }
 

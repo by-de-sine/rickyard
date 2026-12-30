@@ -1,7 +1,7 @@
 //! Narration and errors. Steps go to stderr with a `==>` prefix so stdout is
 //! left for what a script would capture (a summary, a listing, JSON).
 
-pub const BIN: &str = "offshoot";
+pub const BIN: &str = "rickyard";
 
 pub fn step(msg: impl AsRef<str>) {
     eprintln!("==> {}", msg.as_ref());

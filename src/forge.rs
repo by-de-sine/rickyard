@@ -54,7 +54,7 @@ pub struct GitHub {
 
 /// How `gh` is called: `gh`, or the user's `[forge] gh` command, a prefix
 /// that picks a token for the repository's owner, say. Every `gh` call the
-/// tool makes goes through this, and gets `OFFSHOOT_GH_OWNER` in its
+/// tool makes goes through this, and gets `RICKYARD_GH_OWNER` in its
 /// environment when the owner the call is for is known.
 #[derive(Debug, Clone)]
 pub struct Gh {
@@ -108,8 +108,8 @@ impl Gh {
         let mut c = Command::new(&self.program);
         c.args(&self.args);
         match owner {
-            Some(o) => c.env("OFFSHOOT_GH_OWNER", o),
-            None => c.env_remove("OFFSHOOT_GH_OWNER"),
+            Some(o) => c.env("RICKYARD_GH_OWNER", o),
+            None => c.env_remove("RICKYARD_GH_OWNER"),
         };
         c
     }

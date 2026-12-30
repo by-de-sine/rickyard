@@ -17,7 +17,7 @@ fn init_lays_out_the_project() {
         .args(["init", remote.to_str().unwrap()])
         .assert()
         .success()
-        .stdout(contains("project ready").and(contains("offshoot task alpha <slug>")));
+        .stdout(contains("project ready").and(contains("rickyard task alpha <slug>")));
     let p = f.root.join("alpha");
     assert!(p.join(".bare").join("HEAD").is_file(), "bare clone");
     assert_eq!(
@@ -348,8 +348,8 @@ fn a_slug_in_two_projects_refuses_and_lists() {
         .failure()
         .stderr(
             contains("more than one project")
-                .and(contains("offshoot sh alpha dup"))
-                .and(contains("offshoot sh beta dup")),
+                .and(contains("rickyard sh alpha dup"))
+                .and(contains("rickyard sh beta dup")),
         );
 }
 
@@ -361,7 +361,7 @@ fn an_unknown_slug_explains_how_to_start_one() {
         .args(["sh", "nope", "--", "pwd"])
         .assert()
         .failure()
-        .stderr(contains("offshoot task <project> nope").and(contains("projects: alpha")));
+        .stderr(contains("rickyard task <project> nope").and(contains("projects: alpha")));
 }
 
 #[test]
@@ -462,7 +462,7 @@ fn task_never_scans_other_projects() {
         .args(["task", "alpha"])
         .assert()
         .failure()
-        .stderr(contains("offshoot task alpha <slug>"));
+        .stderr(contains("rickyard task alpha <slug>"));
 }
 
 #[test]
@@ -503,7 +503,7 @@ fn trust_is_per_file_contents_and_path() {
         .stdout(
             contains("script driver")
                 .and(contains("trust     untrusted (never trusted)"))
-                .and(contains("offshoot trust alpha hooky")),
+                .and(contains("rickyard trust alpha hooky")),
         );
     f.cmd()
         .args(["trust", "--check", "alpha", "hooky"])
@@ -542,7 +542,7 @@ fn trust_is_per_file_contents_and_path() {
         .stderr(
             contains("modified  .dev/hooks/up")
                 .and(contains("added     .dev/hooks/post-up"))
-                .and(contains("offshoot trust alpha hooky")),
+                .and(contains("rickyard trust alpha hooky")),
         );
     // Approvals accumulate: going back to approved contents asks nothing,
     // and so does a removal.
@@ -725,7 +725,7 @@ fn trust_is_inherited_file_by_file_within_a_project() {
             contains("modified  .dev/hooks/up")
                 .and(contains("stack.toml").not())
                 .and(contains("never trusted").not())
-                .and(contains("offshoot trust alpha drift")),
+                .and(contains("rickyard trust alpha drift")),
         );
     f.cmd()
         .args(["task", "alpha", "drift"])
@@ -906,12 +906,12 @@ fn complete_serves_one_source_of_candidates() {
         .args(["complete", "--shell", "bash"])
         .assert()
         .success()
-        .stdout(contains("complete -F _offshoot offshoot"));
+        .stdout(contains("complete -F _rickyard rickyard"));
     f.cmd()
         .args(["complete", "--shell", "zsh"])
         .assert()
         .success()
-        .stdout(contains("compdef _offshoot offshoot"));
+        .stdout(contains("compdef _rickyard rickyard"));
     f.cmd().args(["complete", "bogus"]).assert().failure();
 }
 

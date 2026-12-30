@@ -117,7 +117,7 @@ fn enter_container(
     Err(anyhow!("running {} exec: {err}", runtime.kind.bin()))
 }
 
-fn host_shell(task: &Task, secrets: &[(String, String)], rest: &[String]) -> Result<()> {
+pub fn host_shell(task: &Task, secrets: &[(String, String)], rest: &[String]) -> Result<()> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
     let (program, argv): (String, Vec<String>) = match rest.first() {
         None => {

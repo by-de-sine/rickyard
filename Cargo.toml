@@ -1,10 +1,10 @@
 [package]
-name = "offshoot"
+name = "rickyard"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "One git worktree per task, one containerised stack per worktree, one preview hostname per stack."
-repository = "https://github.com/Sinetheta/offshoot"
+repository = "https://github.com/by-de-sine/rickyard"
 publish = false
 
 [dependencies]

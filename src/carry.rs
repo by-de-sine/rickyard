@@ -98,7 +98,7 @@ enum Kind {
 
 /// Where a project's own tools are mounted: beside the shared carry
 /// directory, never inside it, since every project's containers mount that.
-pub const PROJECT_CARRY_MOUNT: &str = "/opt/offshoot/carry-project";
+pub const PROJECT_CARRY_MOUNT: &str = "/opt/rickyard/carry-project";
 
 /// One entry of a project's list, and the layer it came from.
 #[derive(Debug, Clone)]
@@ -1048,14 +1048,14 @@ mod tests {
         let other = ("linux".to_string(), "mips".to_string());
         assert!(!tool(&dir, CARRY_MOUNT, "t", &elf, "t", Some(&other)).unwrap());
         // even when that container is the first to enter after an older
-        // offshoot left a native copy at the top
+        // rickyard left a native copy at the top
         std::fs::copy(&elf, dir.join("u")).unwrap();
         assert!(!tool(&dir, CARRY_MOUNT, "u", &elf, "u", Some(&other)).unwrap());
         assert!(!dir.join("u").exists(), "the flat copy is on that PATH");
         assert_eq!(
             path_prefix(Some(&other)),
-            "/opt/offshoot/carry-project/linux-mips:/opt/offshoot/carry-project:\
-             /opt/offshoot/carry/linux-mips:/opt/offshoot/carry"
+            "/opt/rickyard/carry-project/linux-mips:/opt/rickyard/carry-project:\
+             /opt/rickyard/carry/linux-mips:/opt/rickyard/carry"
         );
         // a script runs anywhere and stays at the top
         let script = tmp.path().join("s");

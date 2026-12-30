@@ -1,5 +1,5 @@
 //! The command line. `clap` owns the static half (verbs, flags, help); the
-//! dynamic half (project and task names) is `offshoot complete`.
+//! dynamic half (project and task names) is `rickyard complete`.
 
 use anyhow::Result;
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -109,6 +109,18 @@ pub struct TaskArgs {
     /// the branch, when it is not named like the slug (an existing one, local or on origin)
     #[arg(long, value_name = "BRANCH")]
     pub branch: Option<String>,
+    /// bring the stack up too, when the project has one (`[task] up = true` makes it the default)
+    #[arg(long, overrides_with = "no_up")]
+    pub up: bool,
+    /// leave the stack alone, whatever `[task] up` says
+    #[arg(long, overrides_with = "up")]
+    pub no_up: bool,
+    /// end in a host shell in the worktree (`[task] shell = true` makes it the default at a terminal)
+    #[arg(long, overrides_with = "no_shell")]
+    pub shell: bool,
+    /// no shell, whatever `[task] shell` says
+    #[arg(long, overrides_with = "shell")]
+    pub no_shell: bool,
 }
 
 #[derive(Args)]

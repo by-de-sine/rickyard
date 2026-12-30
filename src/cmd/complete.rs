@@ -14,7 +14,7 @@ use crate::layout;
 use crate::resolve::{self, Ctx};
 use crate::ui::BIN;
 
-/// What a shell cannot ask `offshoot` for: a file name.
+/// What a shell cannot ask `rickyard` for: a file name.
 pub const FILE: &str = ":file";
 
 pub fn run(paths: &Paths, ctx: &Ctx, args: CompleteArgs) -> Result<()> {
@@ -131,7 +131,7 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
         return Ok(cli::flags(&t.verb, t.names.first().map(String::as_str)));
     }
     let first = || -> Result<Vec<String>> {
-        // a project, or any task slug: `agent 404` is as complete as `agent iag 404`
+        // a project, or any task slug: `agent 404` is as complete as `agent acme 404`
         let mut set: BTreeSet<String> = project_names(paths)?.into_iter().collect();
         set.extend(task_slugs(paths, None)?);
         Ok(set.into_iter().collect())
