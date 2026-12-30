@@ -65,8 +65,10 @@ install -m 755 target/release/rickyard ~/.local/bin/
 ```
 
 At runtime it needs `git`, and for stacks a container runtime with
-compose (`docker compose` v2 or `podman compose`), and `caddy` for the
-preview hostnames. `gh` or a `GITHUB_TOKEN` lets `ls` and `reap` see pull
+Docker Compose v2: `docker compose`, or `podman compose` with Docker's
+`docker-compose` as its provider. The Python `podman-compose` takes other
+options and is not supported; `podman compose version` says which one you
+have. `caddy` serves the preview hostnames. `gh` or a `GITHUB_TOKEN` lets `ls` and `reap` see pull
 requests.
 
 ### A first config
