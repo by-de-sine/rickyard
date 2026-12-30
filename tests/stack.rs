@@ -1030,7 +1030,9 @@ fn a_published_image_is_pulled_and_never_built_over() {
     published_image_project(&f, 23510);
     f.cmd().args(["up", "alpha", "t1"]).assert().success();
     let calls = f.calls();
-    let pull = calls.find("pull --quiet app api web").expect("a pull");
+    let pull = calls
+        .find("pull --quiet --ignore-pull-failures app api web")
+        .expect("a pull");
     let up = calls.find("up -d --remove-orphans").expect("an up");
     assert!(pull < up, "{calls}");
     assert!(!calls.contains("--build"), "{calls}");
@@ -1040,7 +1042,7 @@ fn a_published_image_is_pulled_and_never_built_over() {
         .args(["up", "alpha", "t1"])
         .assert()
         .success()
-        .stderr(contains("not pulled (manifest unknown)"));
+        .stderr(contains("manifest unknown").and(contains("not pulled;")));
 }
 
 #[test]
@@ -1121,8 +1123,27 @@ fn a_container_podman_left_in_created_gets_a_second_up() {
         .args(["up", "alpha", "t1"])
         .assert()
         .success()
-        .stderr(contains("wedged in `created`"));
+        .stderr(contains("stuck in `created`"));
     assert_eq!(ups(&f), 2, "{}", f.calls());
+    assert!(
+        f.calls().contains("podman rm -f alpha-t1.app\n"),
+        "{}",
+        f.calls()
+    );
+    assert!(!f.calls().contains(" down "), "{}", f.calls());
+
+    // a build stays a build, or a failed one would be hidden by the old image
+    let f = Fixture::new();
+    on_podman(&f);
+    let files = compose_files(24210);
+    f.project_with("alpha", &as_refs(&files));
+    f.trusted_task("alpha", "t1");
+    f.cmd()
+        .env("STUB_CREATED_ONCE", "1")
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success();
+    assert_eq!(f.calls().matches("up --build").count(), 2, "{}", f.calls());
 }
 
 #[test]

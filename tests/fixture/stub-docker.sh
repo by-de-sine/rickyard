@@ -72,7 +72,7 @@ case "$cmd" in
       for s in "$d/$project".*.state; do
         [ -f "$s" ] || continue
         code=0; [ -f "${s%.state}.code" ] && code=$(cat "${s%.state}.code")
-        echo "$(cat "$s") $code"
+        n=${s##*/}; echo "${n%.state} $(cat "$s") $code"
       done; exit 0;;
     esac
     if [ "$every" = 1 ]; then

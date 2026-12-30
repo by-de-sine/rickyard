@@ -136,6 +136,14 @@ fn client_reads(name: &str) -> bool {
         .any(|p| name.starts_with(p))
 }
 
+/// One row of `Runtime::project_containers`.
+#[derive(Debug, Clone)]
+pub struct Container {
+    pub id: String,
+    pub state: String,
+    pub exit_code: String,
+}
+
 /// How an `exec` is wired to the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecIo {
@@ -230,17 +238,27 @@ impl Runtime {
             .ok()
     }
 
-    /// State and exit code of every container of a compose project (podman's
-    /// `ps` fields; docker's has no exit code).
-    pub fn project_states(&self, project: &str) -> Vec<(String, String)> {
+    /// Every container of a compose project, in any state (podman's `ps`
+    /// fields; docker's has no exit code).
+    pub fn project_containers(&self, project: &str) -> Vec<Container> {
         let filter = format!("label=com.docker.compose.project={project}");
-        let format = "{{.State}} {{.ExitCode}}";
+        let format = "{{.ID}} {{.State}} {{.ExitCode}}";
         self.capture(&["ps", "-a", "--filter", &filter, "--format", format])
             .unwrap_or_default()
             .lines()
-            .filter_map(|l| l.split_once(' '))
-            .map(|(state, code)| (state.to_string(), code.to_string()))
+            .filter_map(|l| {
+                let mut fields = l.split(' ').map(str::to_string);
+                Some(Container {
+                    id: fields.next()?,
+                    state: fields.next()?,
+                    exit_code: fields.next()?,
+                })
+            })
             .collect()
+    }
+
+    pub fn remove(&self, ids: &[String]) {
+        let _ = self.cmd().args(["rm", "-f"]).args(ids).output();
     }
 
     /// The image's `Os` and `Architecture` for a container (the agent carry-in checks it).

@@ -55,17 +55,19 @@ pub fn up(
     ui::step(format!("{} compose {shown}", runtime.kind.bin()));
     let mut status = up_once(p, runtime, &files, env, up_args)?;
     for _ in 0..WEDGE_RETRIES {
-        if !wedged(p, runtime) {
+        let stuck = wedged(p, runtime);
+        if stuck.is_empty() {
             break;
         }
-        ui::step("a container is wedged in `created`; down and up once more");
-        let _ = compose(p, runtime, &files)
-            .arg("down")
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .current_dir(&p.task.dir)
-            .status();
-        // what there was to build is built
-        status = up_once(p, runtime, &files, env, &["up", "-d", "--remove-orphans"])?;
+        ui::step(format!(
+            "{} container(s) stuck in `created`; removing them and up once more",
+            stuck.len()
+        ));
+        // Only those: what did start stays up, so fewer start together next time.
+        runtime.remove(&stuck);
+        // the same command: without --build, a build that failed would be
+        // answered with the old image
+        status = up_once(p, runtime, &files, env, up_args)?;
     }
     if !status.success() {
         bail!("compose up exited {}", status.code().unwrap_or(-1));
@@ -178,22 +180,29 @@ fn up_once(
         .context("running compose up")
 }
 
-const WEDGE_RETRIES: usize = 2;
+const WEDGE_RETRIES: usize = 3;
 
-/// Rootless podman sometimes fails to start one of several containers that
-/// start at the same moment (crun: `ping_group_range: Invalid argument`) and
-/// leaves it in `created`; a down-and-up clears it. A container that ran and
-/// failed also leaves the ones that wait for it in `created`, and running it
-/// again would only repeat the failure, so that is not a wedge.
-fn wedged(p: &Prepared, runtime: &Runtime) -> bool {
+/// The containers to remove before another `up`. Rootless podman sometimes
+/// fails to start one of several containers that start at the same moment
+/// (crun: `ping_group_range: Invalid argument`) and leaves it in `created`,
+/// where nothing can start it. A container that ran and failed also leaves the
+/// ones that wait for it in `created`, and running it again would only repeat
+/// the failure, so then there is nothing to do.
+fn wedged(p: &Prepared, runtime: &Runtime) -> Vec<String> {
     if runtime.kind != Kind::Podman {
-        return false;
+        return Vec::new();
     }
-    let states = runtime.project_states(&p.name);
-    states.iter().any(|(state, _)| state == "created")
-        && !states
-            .iter()
-            .any(|(state, code)| state == "exited" && code != "0")
+    let all = runtime.project_containers(&p.name);
+    if all
+        .iter()
+        .any(|c| c.state == "exited" && c.exit_code != "0")
+    {
+        return Vec::new();
+    }
+    all.into_iter()
+        .filter(|c| c.state == "created")
+        .map(|c| c.id)
+        .collect()
 }
 
 /// `compose`, reading the env file the tool wrote. On its own compose reads
@@ -226,21 +235,17 @@ fn pull(
     env: &[(String, String)],
 ) -> Result<()> {
     ui::step(format!("{} compose pull", runtime.kind.bin()));
-    let out = compose(p, runtime, files)
-        .args(["pull", "--quiet"])
+    let status = compose(p, runtime, files)
+        // without the flag, one image that cannot be pulled interrupts the rest
+        .args(["pull", "--quiet", "--ignore-pull-failures"])
         .args(p.manifest.stack.code_services())
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .current_dir(&p.task.dir)
         .stdin(Stdio::null())
-        .output()
+        .status()
         .context("running compose pull")?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let why = stderr.lines().rfind(|l| !l.trim().is_empty());
-        ui::note(format!(
-            "not pulled ({}); using the image that is here, or building it",
-            why.unwrap_or("no reason given").trim()
-        ));
+    if !status.success() {
+        ui::note("not pulled; using the image that is here, or building it");
     }
     Ok(())
 }

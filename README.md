@@ -941,8 +941,9 @@ veto` for your own record of tasks, `[sleep] busy` for whatever knows a stack is
 Podman-only behaviour lives behind the runtime: the healthcheck nurse (rootless
 podman under systemd runs no healthchecks on its own, so `condition:
 service_healthy` waits forever; the tool pokes `starting` containers while
-`compose up` runs) and the created-wedge retry (a down-and-up, twice at most,
-when a container stays `created` and none has failed).
+`compose up` runs) and the created-wedge retry (when a container stays `created`
+and none has failed, the stuck ones are removed and `up` runs again, three
+times at most).
 
 ## Development
 
