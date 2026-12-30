@@ -1090,3 +1090,22 @@ fn the_task_table_sets_the_default_and_a_flag_answers_for_one_call() {
         .success();
     f.cmd().args(["task", "plain", "t1"]).assert().success();
 }
+
+#[test]
+fn a_manifest_that_does_not_parse_still_leaves_the_shell() {
+    let f = Fixture::new();
+    f.project_with("alpha", &[(".dev/stack.toml", "[stack\n", false)]);
+    let shell = stub_shell(&f);
+    f.cmd()
+        .env("SHELL", &shell)
+        .args(["task", "alpha", "t1", "--up", "--shell"])
+        .assert()
+        .success()
+        .stderr(contains("stack.toml").and(contains("the stack is not up")))
+        .stdout(contains("/alpha/t1 for alpha/t1"));
+    f.cmd()
+        .args(["task", "alpha", "t1", "--up"])
+        .assert()
+        .failure()
+        .stderr(contains("stack.toml"));
+}
