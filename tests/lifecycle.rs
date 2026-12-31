@@ -592,3 +592,54 @@ fn a_marker_with_no_timestamp_is_never_expired() {
         assert!(p.join("t-merged/.git").exists());
     }
 }
+
+#[test]
+fn reap_keeps_the_sessions_of_every_agent() {
+    let f = Fixture::new();
+    f.init_project("alpha");
+    let agents = "[agents.one]\ncommand = \"one\"\nsessions = \"~/.one/{cwd}\"\n\
+                  [agents.two]\ncommand = \"two\"\nsessions = \"~/.two/{cwd}/log\"\n\
+                  [agents.same]\ncommand = \"same\"\nsessions = \"~/.one/{cwd}\"\n";
+    let folders = |f: &Fixture, slug: &str| {
+        let task = f.task("alpha", slug);
+        let dashed: String = task
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let one = f.home.join(".one").join(&dashed);
+        let two = f.home.join(".two").join(&dashed).join("log");
+        f.write(&one.join("1.jsonl"), "one's\n");
+        f.write(&two.join("2.jsonl"), "two's\n");
+        (one, two)
+    };
+    let reap = |f: &Fixture, slug: &str| {
+        f.cmd()
+            .args(["reap", "--destroy", "--yes", "alpha", slug])
+            .assert()
+            .success()
+    };
+    let kept = |f: &Fixture| -> Vec<PathBuf> {
+        std::fs::read_dir(f.state.join("history"))
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    };
+
+    // one agent that does not resolve: where it files is not known, for this
+    // task or another, so no folder is known to be this task's alone
+    f.write_config(&format!("{agents}[agents.broken]\npreset = \"nope\"\n"));
+    let (one, two) = folders(&f, "unsure");
+    reap(&f, "unsure").stderr(contains("could not tell whether another task shares"));
+    assert!(one.join("1.jsonl").is_file() && two.join("2.jsonl").is_file());
+    assert!(kept(&f).is_empty());
+
+    f.write_config(agents);
+    let (one, two) = folders(&f, "gone");
+    reap(&f, "gone").stderr(contains("left where they are").not());
+    assert!(!one.exists() && !two.exists());
+    let kept = kept(&f);
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    for file in ["1.jsonl", "2.jsonl"] {
+        assert!(kept.iter().any(|d| d.join(file).is_file()), "{kept:?}");
+    }
+}

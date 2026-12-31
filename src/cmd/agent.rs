@@ -1,4 +1,5 @@
-//! `agent [<project>] [<task>] [-- args]`: the configured agent, in the
+//! `agent [<project>] [<task>] [-- args]`: the default agent, and
+//! `<name> [<project>] [<task>] [-- args]`: the one of that name, in the
 //! task's app container when the project runs a compose stack, on the
 //! host otherwise, and it says which. The rest of the line passes through
 //! (`agent fix-login --resume`). Either way it gets the project's secrets, read
@@ -16,17 +17,28 @@ use crate::manifest::{self, Driver};
 use crate::resolve::{self, Ctx, ProjectAlone};
 use crate::runtime::ExecIo;
 use crate::stack::{self, hooks};
-use crate::ui;
+use crate::ui::{self, BIN};
 use crate::{secrets, trust};
 
-pub fn run(paths: &Paths, ctx: &Ctx, raw: &[String]) -> Result<()> {
+/// `name` is the agent asked for by name; without one, the default starts.
+pub fn run(paths: &Paths, ctx: &Ctx, name: Option<&str>, raw: &[String]) -> Result<()> {
     if cli::wants_help(raw) {
-        return cli::print_help("agent");
+        return match name {
+            Some(name) => cli::print_agent_help(name),
+            None => cli::print_help("agent"),
+        };
     }
     let (names, rest) = cli::split_names(raw);
-    let task = resolve::resolve(ctx, &names, "agent", ProjectAlone::OneTaskPrompt)?;
-    // the project's own [agent] settings sit on the shared ones
-    let agent = agent::for_project(paths, &task.project.name)?;
+    let word = name.map_or("agent".to_string(), cli::agent_word);
+    let task = resolve::resolve(ctx, &names, &word, ProjectAlone::OneTaskPrompt)?;
+    // the project's own settings sit on the shared ones
+    let (picked, agent) = agent::pick(paths, &task.project.name, name)?;
+    if name.is_none() && picked != "agent" {
+        cli::note_hidden(paths, "agent");
+    }
+    if let Some(stray) = agent::stray(paths, &task.project.name) {
+        ui::note(stray);
+    }
     crate::shelf::unshelve(paths, &task)?;
     super::sh::wait_for_launch(&task)?;
     if manifest::path(&task.dir).is_file() {
@@ -53,6 +65,17 @@ fn in_container(
     let runtime = p.runtime.as_ref().expect("compose driver has a runtime");
     let task = &p.task;
     let id = super::enter::running_app(paths, p)?;
+    let missing = stack::overlay::missing(p, paths, agent);
+    if !missing.is_empty() {
+        ui::note(format!(
+            "this stack came up without {}, which {} uses; `{BIN} up {} {}` mounts it, \
+             in a new container",
+            missing.join(", "),
+            agent.command,
+            task.project.name,
+            task.slug
+        ));
+    }
     let carried = agent::carry(paths, agent, runtime, &id)?;
     let _ = agent::carry_self(paths);
     ui::step(format!(

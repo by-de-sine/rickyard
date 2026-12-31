@@ -62,8 +62,9 @@
 </li>
 
 <li><h2>Work in it</h2>
-<pre><code><span class="p">$ </span>rickyard agent              <span class="c"># your agent, in the app container</span>
-<span class="p">$ </span>rickyard agent --resume     <span class="c"># options go to the agent</span>
+<pre><code><span class="p">$ </span>rickyard agent              <span class="c"># your default agent, in the app container</span>
+<span class="p">$ </span>rickyard codex              <span class="c"># or any you configured, by name</span>
+<span class="p">$ </span>rickyard claude --resume    <span class="c"># options go to the agent</span>
 <span class="p">$ </span>rickyard sh                 <span class="c"># a shell in the app container</span>
 <span class="p">$ </span>rickyard sh -- bin/setup    <span class="c"># or one command</span>
 <span class="p">$ </span>rickyard test

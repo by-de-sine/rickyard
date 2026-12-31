@@ -24,7 +24,7 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: CompleteArgs) -> Result<()> {
     }
     let what = args.what.unwrap_or_default();
     let lines: Vec<String> = match what.as_str() {
-        "verbs" => cli::verbs(),
+        "verbs" => commands(paths),
         "projects" => project_names(paths)?,
         "tasks" => task_slugs(paths, args.rest.first().map(String::as_str))?,
         "line" => {
@@ -111,10 +111,11 @@ fn parse_line(n: usize, words: &[String]) -> Typed {
 /// Candidates for word `n` (1 is the verb) of the line after the command name.
 fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<String>> {
     if n == 1 {
-        return Ok(cli::verbs());
+        return Ok(commands(paths));
     }
     let t = parse_line(n, words);
-    let raw = matches!(t.verb.as_str(), "sh" | "agent" | "logs" | "test");
+    let agent = cli::is_agent(paths, &t.verb);
+    let raw = agent || matches!(t.verb.as_str(), "sh" | "logs" | "test");
     // everything after the first option of a raw verb is the subcommand's,
     // `--branch` included: `sh alpha -- tool --branch <Tab>` is `tool`'s
     if raw && t.options_began {
@@ -143,6 +144,12 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
         }
     };
     Ok(match t.verb.as_str() {
+        // an agent by name takes what `agent` takes
+        _ if agent => match t.names.len() {
+            0 => first()?,
+            1 => second(&t)?,
+            _ => Vec::new(),
+        },
         "init" if t.names.is_empty() => vec![FILE.to_string()],
         "copy" if t.names.is_empty() => vec![FILE.to_string()],
         "share" if t.names.is_empty() => vec![FILE.to_string()],
@@ -174,14 +181,21 @@ fn line(paths: &Paths, ctx: &Ctx, n: usize, words: &[String]) -> Result<Vec<Stri
         },
         // `url --all` refuses names, so after it there is nothing to offer
         "url" if t.all => Vec::new(),
-        "url" | "up" | "down" | "restart" | "logs" | "test" | "sh" | "agent" | "reap"
-        | "unreap" | "trust" | "which" | "env" => match t.names.len() {
+        "url" | "up" | "down" | "restart" | "logs" | "test" | "sh" | "reap" | "unreap"
+        | "trust" | "which" | "env" => match t.names.len() {
             0 => first()?,
             1 => second(&t)?,
             _ => Vec::new(),
         },
         _ => Vec::new(),
     })
+}
+
+/// The first word: rickyard's own commands, then your agents.
+fn commands(paths: &Paths) -> Vec<String> {
+    let mut out = cli::verbs();
+    out.extend(cli::agent_words(paths));
+    out
 }
 
 /// The branches a task could resume: the project's, local and on origin.

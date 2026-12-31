@@ -978,3 +978,50 @@ fn completion_knows_the_new_verbs_and_flags() {
     assert_eq!(line(&["share", "x.html", "--dir", ""]).trim(), ":file");
     assert_eq!(line(&["sync", ""]).trim(), "");
 }
+
+#[test]
+fn sleep_goes_by_whichever_agent_was_used_last() {
+    let f = Fixture::new();
+    f.project_with("alpha", &as_refs(&compose_files(27910)));
+    let t = f.trusted_task("alpha", "t1");
+    f.cmd().args(["up", "alpha", "t1"]).assert().success();
+    age(&f, &t);
+    let agents = "[agents.one]\ncommand = \"one\"\nsessions = \"~/.one/{cwd}\"\n\
+                  [agents.two]\ncommand = \"two\"\nsessions = \"~/.two/{cwd}\"\n";
+    f.write_config(agents);
+    let row = |f: &Fixture| -> serde_json::Value {
+        let json = stdout_of(f.cmd().args(["sleep", "--json"]));
+        let doc: serde_json::Value = serde_json::from_str(&json).expect(&json);
+        doc["stacks"][0].clone()
+    };
+    assert_eq!(row(&f)["action"], "stop");
+    // the default is not the only one looked at, nor the first
+    let name = sessions_dir(&f, &t);
+    let name = name.file_name().unwrap();
+    for (used, unused) in [(".two", ".one"), (".one", ".two")] {
+        for dir in [used, unused] {
+            f.write(&f.home.join(dir).join(name).join("s.jsonl"), "x\n");
+        }
+        set_age(
+            &f.home.join(unused).join(name).join("s.jsonl"),
+            6 * 365 * 86_400,
+        );
+        assert_eq!(row(&f)["action"], "keep", "{used}");
+        assert_eq!(row(&f)["signal"], "agent", "{used}");
+    }
+    // idle by both, but one more agent cannot say
+    for dir in [".one", ".two"] {
+        set_age(
+            &f.home.join(dir).join(name).join("s.jsonl"),
+            6 * 365 * 86_400,
+        );
+    }
+    assert_eq!(row(&f)["action"], "stop");
+    f.write_config(&format!("{agents}[agents.broken]\npreset = \"nope\"\n"));
+    let broken = row(&f);
+    assert_eq!(broken["action"], "keep");
+    assert!(
+        broken["reason"].as_str().unwrap().contains("agent broken"),
+        "{broken}"
+    );
+}

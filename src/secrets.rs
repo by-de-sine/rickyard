@@ -439,6 +439,7 @@ mod tests {
             root: "/nowhere".into(),
             state: "/nowhere".into(),
             config_dir: "/nowhere".into(),
+            config_file: "/nowhere/config.toml".into(),
             user,
         }
     }

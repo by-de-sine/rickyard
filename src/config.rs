@@ -19,6 +19,8 @@ pub struct Paths {
     pub state: PathBuf,
     /// The directory the config file lives in (`file:` secrets are relative to it).
     pub config_dir: PathBuf,
+    /// The config file itself, whether or not there is one.
+    pub config_file: PathBuf,
     pub user: UserConfig,
 }
 
@@ -34,8 +36,12 @@ pub struct UserConfig {
     pub router: RouterConfig,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectConfig>,
+    /// `[agent]`: the default agent, and one agent's settings.
     #[serde(default)]
     pub agent: crate::agent::AgentConfig,
+    /// `[agents.<name>]`: one more agent, started by its name.
+    #[serde(default)]
+    pub agents: BTreeMap<String, crate::agent::AgentConfig>,
     /// `forge = "auto" | "github" | "none"`, or a `[forge]` table that also
     /// says how `gh` is called.
     #[serde(default)]
@@ -261,6 +267,10 @@ pub struct ProjectConfig {
     /// for this project's tasks (see `agent::resolve`).
     #[serde(default)]
     pub agent: crate::agent::AgentConfig,
+    /// `[projects.<name>.agents.<agent>]`: the same keys as `[agents.<agent>]`,
+    /// on top of it, or an agent only this project's tasks have.
+    #[serde(default)]
+    pub agents: BTreeMap<String, crate::agent::AgentConfig>,
     /// `[projects.<name>.carry.<entry>]`: the same shape as `[carry.<entry>]`,
     /// for this project's tasks only, replacing a shared entry of the same name.
     #[serde(default)]
@@ -316,6 +326,7 @@ pub fn load() -> Result<Paths> {
         root,
         state,
         config_dir,
+        config_file,
         user,
     })
 }

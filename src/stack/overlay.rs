@@ -7,10 +7,12 @@
 
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use crate::agent::{self, Agent, Mount, Named};
 use crate::config::Paths;
 use crate::runtime::Kind;
+use crate::ui;
 
 use super::Prepared;
 
@@ -70,34 +72,33 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
             None => volumes.push(format!("{}:{container}", host_path.display())),
         }
     }
-    let mut gitconfig = None;
-    // the agent's config and credentials, at their host paths, and the carry dir
-    let agent = crate::agent::for_project(paths, &p.task.project.name);
-    if let Ok(agent) = &agent {
-        for m in crate::agent::mounts(agent) {
-            let ro = if m.ro { ":ro" } else { "" };
-            volumes.push(format!("{}:{}{ro}", m.host.display(), m.container));
-            if m.container.ends_with("/.gitconfig") {
-                gitconfig = Some(m.container);
-            }
+    // every agent's config and credentials, at their host paths, and the
+    // user's carry list: what is mounted rather than copied
+    let mut mounts = Mounts::default();
+    let agents = agents(p, paths);
+    for (name, agent) in &agents {
+        let (found, missing) = crate::agent::mounts(agent);
+        for path in missing {
+            mounts.skipped(&path);
+        }
+        for m in found {
+            mounts.agent(name, m);
         }
     }
-    // the task's own folder of agent sessions, where the agent looks for
-    // this working directory's: one per task instead of one for all of them
-    if let Ok(agent) = &agent {
-        if let (Some(host), Some(inside)) = (
-            crate::agent::sessions_dir(agent, &p.task.dir),
-            crate::agent::sessions_dir(agent, std::path::Path::new(&p.manifest.stack.workdir)),
-        ) {
-            if host != inside {
-                std::fs::create_dir_all(&host)
-                    .with_context(|| format!("creating {}", host.display()))?;
-                volumes.push(format!("{}:{}", host.display(), inside.display()));
-            }
+    // the task's own folder of each agent's sessions, where the agent looks
+    // for this working directory's: one per task instead of one for all of them
+    for (name, agent) in &agents {
+        if let Some(m) = sessions(p, agent) {
+            std::fs::create_dir_all(&m.host)
+                .with_context(|| format!("creating {}", m.host.display()))?;
+            mounts.agent(name, m);
         }
     }
-    // the user's carry list: what is mounted rather than copied
-    volumes.extend(crate::carry::mounts(paths, &p.task.project.name)?);
+    for m in crate::carry::mounts(paths, &p.task.project.name)? {
+        mounts.carried(m);
+    }
+    let gitconfig = mounts.gitconfig();
+    volumes.extend(mounts.lines());
     // the carry directory every project shares, and this project's own
     for (dir, inside) in [
         (crate::agent::carry_dir(paths), crate::agent::CARRY_MOUNT),
@@ -151,11 +152,145 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
             text.push('\n');
         }
     }
-    let dir = paths.task_dir(&p.task.project.name, &p.task.slug);
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("override.yml");
+    let path = path(p, paths);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
+}
+
+/// The agents whose files the stack mounts: every one that resolves, the
+/// default first, so that where two disagree it is the one that decides.
+fn agents(p: &Prepared, paths: &Paths) -> Vec<(String, Agent)> {
+    let project = &p.task.project.name;
+    let mut named = agent::for_project(paths, project);
+    if let Ok(Some(default)) = agent::default_name(paths, project, &named) {
+        named.sort_by_key(|n| n.name != default); // stable: the rest stay by name
+    }
+    let mut out = Vec::new();
+    for Named { name, agent } in named {
+        match agent {
+            Ok(agent) => out.push((name, agent)),
+            Err(e) => ui::note(format!(
+                "agent {name} does not resolve, so its files are not mounted: {e:#}"
+            )),
+        }
+    }
+    out
+}
+
+/// The task's own session folder for this agent, over the one the container's
+/// working directory would share with every other task.
+fn sessions(p: &Prepared, agent: &Agent) -> Option<Mount> {
+    let host = agent::sessions_dir(agent, &p.task.dir)?;
+    let inside = agent::sessions_dir(agent, Path::new(&p.manifest.stack.workdir))?;
+    (host != inside).then(|| Mount {
+        host,
+        container: inside.to_string_lossy().into_owned(),
+        ro: false,
+    })
+}
+
+/// What the agents and the carry list mount, at most once per path in the
+/// container: a runtime refuses a service that mounts one path twice.
+#[derive(Default)]
+struct Mounts {
+    /// Each with the agent that asked for it first.
+    list: Vec<(String, Mount)>,
+    skipped: Vec<PathBuf>,
+}
+
+impl Mounts {
+    fn at(&mut self, container: &str) -> Option<&mut (String, Mount)> {
+        self.list
+            .iter_mut()
+            .find(|(_, m)| Path::new(&m.container) == Path::new(container))
+    }
+
+    fn skipped(&mut self, path: &Path) {
+        if !self.skipped.iter().any(|p| p == path) {
+            ui::note(format!(
+                "agent mount {} does not exist on this host; skipped",
+                path.display()
+            ));
+            self.skipped.push(path.to_path_buf());
+        }
+    }
+
+    /// Writable wins over `:ro`: the agent that writes there does not work
+    /// without it, and the other loses a guard, not a feature.
+    fn agent(&mut self, name: &str, m: Mount) {
+        let Some((first, held)) = self.at(&m.container) else {
+            self.list.push((name.to_string(), m));
+            return;
+        };
+        if held.ro != m.ro {
+            let (ro, rw) = if held.ro {
+                (first.as_str(), name)
+            } else {
+                (name, first.as_str())
+            };
+            ui::note(format!(
+                "{} is mounted writable: {rw} asks for that, {ro} for read-only",
+                m.container
+            ));
+            held.ro = false;
+        }
+    }
+
+    fn carried(&mut self, m: Mount) {
+        match self.at(&m.container) {
+            Some((name, held)) => ui::note(format!(
+                "{} is mounted for {name} already; the carry list's is left out",
+                held.container
+            )),
+            None => self.list.push((String::new(), m)),
+        }
+    }
+
+    /// The gitconfig an agent mounts, the default agent's before another's.
+    fn gitconfig(&self) -> Option<String> {
+        self.list
+            .iter()
+            .find(|(name, m)| !name.is_empty() && m.container.ends_with("/.gitconfig"))
+            .map(|(_, m)| m.container.clone())
+    }
+
+    fn lines(self) -> impl Iterator<Item = String> {
+        self.list.into_iter().map(|(_, m)| {
+            let ro = if m.ro { ":ro" } else { "" };
+            format!("{}:{}{ro}", m.host.display(), m.container)
+        })
+    }
+}
+
+/// What this agent needs mounted that the stack was last brought up without:
+/// an agent configured, or a login made, since. Read from the override that
+/// `up` wrote, so it asks the runtime nothing.
+pub fn missing(p: &Prepared, paths: &Paths, agent: &Agent) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path(p, paths)) else {
+        return Vec::new();
+    };
+    let (mounts, _) = agent::mounts(agent);
+    mounts
+        .into_iter()
+        .chain(sessions(p, agent))
+        .map(|m| m.container)
+        .filter(|container| {
+            // the end of a line `volume_line` wrote, whichever mode won
+            !["", ":ro"].iter().any(|mode| {
+                volume_line(&format!(":{}{mode}", container))
+                    .is_ok_and(|line| text.contains(line.trim_start_matches(['-', ' ', '"'])))
+            })
+        })
+        .collect()
+}
+
+fn path(p: &Prepared, paths: &Paths) -> PathBuf {
+    paths
+        .task_dir(&p.task.project.name, &p.task.slug)
+        .join("override.yml")
 }
 
 /// One `volumes:` entry. A JSON string is a YAML one; `$$` is compose's

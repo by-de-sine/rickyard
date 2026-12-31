@@ -234,10 +234,10 @@ pub fn validate(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
-/// The read-only mounts for the generated override, `host:container:ro`. A
-/// missing source is skipped and named: bind-mounting a missing file would
-/// create a directory in its place.
-pub fn mounts(paths: &Paths, project: &str) -> Result<Vec<String>> {
+/// The read-only mounts for the generated override. A missing source is
+/// skipped and named: bind-mounting a missing file would create a directory
+/// in its place.
+pub fn mounts(paths: &Paths, project: &str) -> Result<Vec<crate::agent::Mount>> {
     let mut out = Vec::new();
     for Listed {
         name, entry, table, ..
@@ -252,7 +252,11 @@ pub fn mounts(paths: &Paths, project: &str) -> Result<Vec<String>> {
                 continue;
             }
             let host = host.canonicalize().unwrap_or(host);
-            out.push(format!("{}:{container}:ro", host.display()));
+            out.push(crate::agent::Mount {
+                host,
+                container,
+                ro: true,
+            });
         }
     }
     Ok(out)
