@@ -18,24 +18,34 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
     let runtime = p.runtime.as_ref().expect("compose driver has a runtime");
     let app = &p.manifest.stack.app;
     let mut services: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut app_lines: Vec<String> = Vec::new();
+    // what every service that runs the project's code needs
+    let mut code_lines: Vec<String> = Vec::new();
 
     // uid mapping: podman rootless keeps the id; docker on linux runs as the
     // user; Docker Desktop maps uids itself.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     match (runtime.kind, cfg!(target_os = "linux")) {
         (Kind::Podman, _) => {
-            app_lines.push("    userns_mode: keep-id".to_string());
-            app_lines.push(format!("    user: \"{uid}:{gid}\""));
+            code_lines.push("    userns_mode: keep-id".to_string());
+            code_lines.push(format!("    user: \"{uid}:{gid}\""));
         }
-        (Kind::Docker, true) => app_lines.push(format!("    user: \"{uid}:{gid}\"")),
+        (Kind::Docker, true) => code_lines.push(format!("    user: \"{uid}:{gid}\"")),
         (Kind::Docker, false) => {}
     }
 
     let mut volumes: Vec<String> = Vec::new();
     let bare = p.task.project.bare();
     let bare = bare.canonicalize().unwrap_or(bare);
-    volumes.push(format!("{0}:{0}", bare.display()));
+    let bare = format!("{0}:{0}", bare.display());
+    for service in p.manifest.stack.code_services() {
+        if service != app {
+            let mut lines = code_lines.clone();
+            lines.push("    volumes:".to_string());
+            lines.push(volume_line(&bare)?);
+            services.insert(service.to_string(), lines);
+        }
+    }
+    volumes.push(bare);
     for mount in &p.manifest.stack.mounts {
         let mut parts = mount.splitn(3, ':');
         let host = parts.next().unwrap_or("");
@@ -60,12 +70,16 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
             None => volumes.push(format!("{}:{container}", host_path.display())),
         }
     }
+    let mut gitconfig = None;
     // the agent's config and credentials, at their host paths, and the carry dir
     let agent = crate::agent::for_project(paths, &p.task.project.name);
     if let Ok(agent) = &agent {
         for m in crate::agent::mounts(agent) {
             let ro = if m.ro { ":ro" } else { "" };
             volumes.push(format!("{}:{}{ro}", m.host.display(), m.container));
+            if m.container.ends_with("/.gitconfig") {
+                gitconfig = Some(m.container);
+            }
         }
     }
     // the task's own folder of agent sessions, where the agent looks for
@@ -95,11 +109,16 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
         std::fs::create_dir_all(&dir)?;
         volumes.push(format!("{}:{inside}:ro", dir.display()));
     }
+    let mut app_lines = code_lines;
+    // it is mounted at its host path, and the container's home is another one
+    if let Some(path) = gitconfig {
+        let quoted = serde_json::to_string(&path.replace('$', "$$"))?;
+        app_lines.push("    environment:".to_string());
+        app_lines.push(format!("      GIT_CONFIG_GLOBAL: {quoted}"));
+    }
     app_lines.push("    volumes:".to_string());
     for v in &volumes {
-        // a JSON string is a YAML one; `$$` is compose's literal dollar
-        let quoted = serde_json::to_string(&v.replace('$', "$$"))?;
-        app_lines.push(format!("      - {quoted}"));
+        app_lines.push(volume_line(v)?);
     }
     services.insert(app.clone(), app_lines);
 
@@ -137,4 +156,11 @@ pub fn write(p: &Prepared, paths: &Paths, ports: &BTreeMap<String, u16>) -> Resu
     let path = dir.join("override.yml");
     std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
+}
+
+/// One `volumes:` entry. A JSON string is a YAML one; `$$` is compose's
+/// literal dollar.
+fn volume_line(volume: &str) -> Result<String> {
+    let quoted = serde_json::to_string(&volume.replace('$', "$$"))?;
+    Ok(format!("      - {quoted}"))
 }

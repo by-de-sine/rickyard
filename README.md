@@ -9,7 +9,7 @@ as a single static binary, drives `git`, `docker`/`podman` and `docker compose`
 as subprocesses, and keeps everything a team would want to share in a
 manifest committed with the project.
 
-**Status:** 0.1, in daily use on the Linux box it grew up on (rootless podman,
+**Status:** 0.2, in daily use on the Linux box it grew up on (rootless podman,
 a Rails app with compose, a Vite site run by hooks). The macOS build passes
 the same test suite in CI, against stub container runtimes. The `codex` agent
 preset has not been used on real work yet. Licensed under Apache-2.0.
@@ -65,8 +65,10 @@ install -m 755 target/release/rickyard ~/.local/bin/
 ```
 
 At runtime it needs `git`, and for stacks a container runtime with
-compose (`docker compose` v2 or `podman compose`), and `caddy` for the
-preview hostnames. `gh` or a `GITHUB_TOKEN` lets `ls` and `reap` see pull
+Docker Compose v2: `docker compose`, or `podman compose` with Docker's
+`docker-compose` as its provider. The Python `podman-compose` takes other
+options and is not supported; `podman compose version` says which one you
+have. `caddy` serves the preview hostnames. `gh` or a `GITHUB_TOKEN` lets `ls` and `reap` see pull
 requests.
 
 ### A first config
@@ -192,6 +194,8 @@ project, so a team shares one description of how it comes up:
 driver   = "compose"                       # or "script"
 compose  = [".devcontainer/docker-compose.yml"]
 app      = "app"                           # the service to exec into
+code     = ["api", "web"]                  # other services that run the project's code
+images   = "pull"                          # or "build", the default: see below
 workdir  = "/app"                          # where the worktree is mounted in it
 ready    = { url = "{url}/healthz", status = 200, timeout = "5m" }
 volumes  = ["acme_shared_bundle"]          # external named volumes to make sure exist
@@ -240,7 +244,7 @@ implementations:
 
 - **`driver = "compose"`**: the tool owns the lifecycle, in this order:
   worktree, ports, env file, generated override, `compose up --build`
-  (because compose otherwise builds only when the image is missing),
+  (or a pull and a plain `up`, see [Images](#images)),
   `[[provision]]` steps in `app`, `[serve]`, republish routes, `ready` check,
   summary. Hooks in `.dev/hooks/` augment at `pre-up`, `post-provision`,
   `post-up`, `pre-down`, `post-down`. Three hooks replace a default rather
@@ -261,6 +265,20 @@ Hooks get `<slug>` as their first argument, then the verb's own options, and
 narrate with `==>` like everything else. A hook that is there but not
 executable is named and not run.
 
+### Images
+
+`images = "build"`, the default, runs `compose up --build`, because compose
+on its own builds only when the image is missing and would miss an edited
+Dockerfile.
+
+`images = "pull"` is for a project that publishes its dev image, with a
+compose file that names it in `image:` and may have a `build:` beside it.
+Each `up` pulls the images of `app` and the `code` services, then runs
+`compose up` without `--build`. A tag that cannot be pulled is not an error:
+the image already here is used, or compose builds one. Give every change to
+the Dockerfile a new tag: under the old one the published image wins, and a
+local build would be what every other task on the machine runs.
+
 ### Ports, env, override
 
 Ports are allocated one slot per task under a lock file per project: slot
@@ -273,7 +291,9 @@ The env file is rewritten for only the keys the tool owns, through a temp
 file beside the target, `0600`, atomic rename; everything else in it is left
 alone, and a file that cannot be read is an error, not a rewrite. Values are
 written bare when plain, in single quotes otherwise, so nothing in them is
-interpolated, and always on one line.
+interpolated, and always on one line. Compose reads the file for `${...}`
+wherever `[env] file` puts it, after the `.env` beside the first compose
+file when that is a different one.
 
 What the tool and the stack write into a worktree is the project's to
 ignore: the env file, `log/`, the sources of `[stack] mounts`. Left
@@ -282,10 +302,11 @@ untracked they make every task `dirty`, and a dirty task is never reclaimed.
 The host-side compose override is generated per task into the state
 directory and passed as a second `-f`. It holds everything that is "because
 of this machine": uid mapping (`userns_mode: keep-id` plus `user:` on
-rootless podman, `user:` on docker for Linux, nothing on Docker Desktop),
+rootless podman, `user:` on docker for Linux, nothing on Docker Desktop;
+for `app` and every service listed in `code`),
 loopback-only publishing of `[ports]` entries that name a `container` port,
 the `.bare` mount at the same absolute path so a worktree's `.git` file
-resolves inside, the manifest's extra mounts, the agent's mounts, and the
+resolves inside (for the same services), the manifest's extra mounts, the agent's mounts, and the
 carry directories (the shared one and the project's own). Nothing for the
 user to write, and nothing that drifts.
 
@@ -509,6 +530,8 @@ env   = { TRACKER_PROJECT = "acme" }
 `agent` runs the command in the task's app container when the project runs
 a compose stack, on the host otherwise, and says which. Its config and
 credentials are mounted at their host paths with `HOME` set to match.
+`sh` keeps the container's own `HOME`; a mounted `~/.gitconfig` is named to
+git there with `GIT_CONFIG_GLOBAL`, so a commit made by hand has your name.
 That directory exists in the container only as the parent of those mounts,
 made by the runtime as root, so on the way in it is handed to the session's
 user: what the agent and its tools keep beside the mounts (a package cache,
@@ -920,8 +943,9 @@ veto` for your own record of tasks, `[sleep] busy` for whatever knows a stack is
 Podman-only behaviour lives behind the runtime: the healthcheck nurse (rootless
 podman under systemd runs no healthchecks on its own, so `condition:
 service_healthy` waits forever; the tool pokes `starting` containers while
-`compose up` runs) and the created-wedge retry (one down-and-up when the app
-container stays `created`).
+`compose up` runs) and the created-wedge retry (when a container stays `created`
+and none has failed, the stuck ones are removed and `up` runs again, three
+times at most).
 
 ## Development
 

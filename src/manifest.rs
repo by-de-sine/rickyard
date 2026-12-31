@@ -24,6 +24,17 @@ pub enum Driver {
     Script,
 }
 
+/// Where the images of the project's code services come from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Images {
+    /// Built from the worktree on every `up`.
+    #[default]
+    Build,
+    /// Pulled; compose builds only a tag that is neither published nor here.
+    Pull,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -57,6 +68,12 @@ pub struct Stack {
     /// The service to exec into.
     #[serde(default = "default_app")]
     pub app: String,
+    /// Other services that run the project's code on the worktree: they get
+    /// the user mapping and the `.bare` mount that `app` gets.
+    #[serde(default)]
+    pub code: Vec<String>,
+    #[serde(default)]
+    pub images: Images,
     /// Where the worktree is mounted in `app`.
     #[serde(default = "default_workdir")]
     pub workdir: String,
@@ -69,6 +86,19 @@ pub struct Stack {
     /// Extra bind mounts for `app`, `host:container[:ro]`, host side relative to the worktree.
     #[serde(default)]
     pub mounts: Vec<String>,
+}
+
+impl Stack {
+    /// `app` and the `code` services, each once, `app` first.
+    pub fn code_services(&self) -> Vec<&str> {
+        let mut out = vec![self.app.as_str()];
+        for s in &self.code {
+            if !out.contains(&s.as_str()) {
+                out.push(s);
+            }
+        }
+        out
+    }
 }
 
 fn default_driver() -> Driver {

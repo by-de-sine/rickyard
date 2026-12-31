@@ -136,6 +136,14 @@ fn client_reads(name: &str) -> bool {
         .any(|p| name.starts_with(p))
 }
 
+/// One row of `Runtime::project_containers`.
+#[derive(Debug, Clone)]
+pub struct Container {
+    pub id: String,
+    pub state: String,
+    pub exit_code: String,
+}
+
 /// How an `exec` is wired to the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecIo {
@@ -173,10 +181,14 @@ impl Runtime {
         c
     }
 
-    /// `<bin> compose -p <project> -f a -f b …`
-    pub fn compose(&self, project: &str, files: &[PathBuf]) -> Command {
+    /// `<bin> compose -p <project> [--env-file e …] -f a -f b …`; with no env
+    /// file named, compose reads the `.env` beside the first `-f`.
+    pub fn compose(&self, project: &str, files: &[PathBuf], env_files: &[PathBuf]) -> Command {
         let mut c = self.cmd();
         c.arg("compose").arg("-p").arg(project);
+        for f in env_files {
+            c.arg("--env-file").arg(f);
+        }
         for f in files {
             c.arg("-f").arg(f);
         }
@@ -224,6 +236,29 @@ impl Runtime {
     pub fn state(&self, id: &str) -> Option<String> {
         self.capture(&["inspect", "-f", "{{.State.Status}}", id])
             .ok()
+    }
+
+    /// Every container of a compose project, in any state (podman's `ps`
+    /// fields; docker's has no exit code).
+    pub fn project_containers(&self, project: &str) -> Vec<Container> {
+        let filter = format!("label=com.docker.compose.project={project}");
+        let format = "{{.ID}} {{.State}} {{.ExitCode}}";
+        self.capture(&["ps", "-a", "--filter", &filter, "--format", format])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let mut fields = l.split(' ').map(str::to_string);
+                Some(Container {
+                    id: fields.next()?,
+                    state: fields.next()?,
+                    exit_code: fields.next()?,
+                })
+            })
+            .collect()
+    }
+
+    pub fn remove(&self, ids: &[String]) {
+        let _ = self.cmd().args(["rm", "-f"]).args(ids).output();
     }
 
     /// The image's `Os` and `Architecture` for a container (the agent carry-in checks it).
