@@ -73,15 +73,15 @@ requests.
 
 ### A first config
 
-There is no config file until you write one, and only `agent` needs it. In
+There is no config file until you write one, and only starting an agent needs it. In
 `~/.config/rickyard/config.toml` (macOS: `~/Library/Application
 Support/rickyard/config.toml`):
 
 ```toml
 root = "~/src"          # where projects live; this is the default
 
-[agent]
-preset = "claude"       # or "codex"
+[agents.codex]          # `rickyard codex` starts it; the name is yours
+preset = "codex"        # or "claude", or command = "…" for any other tool
 
 [task]
 up    = true            # `task` also brings the stack up
@@ -110,15 +110,16 @@ rickyard task shop fix-login
 | `logs [-- args]` | the project's logs hook, else a tail of `log/*.log` |
 | `test [-- args]` | the project's test hook; no hook, no `test` |
 | `sh [-- cmd…]` | a shell, or a command, in the task's app container when it has one, on the host otherwise |
-| `agent [-- args]` | the configured coding agent, in the container or on the host, the rest of the line passed through |
+| `<agent> [-- args]` | the coding agent you configured under that name (`claude`, `codex`, whatever you called it), in the container or on the host, the rest of the line passed through; see [The agents](#the-agents) |
+| `agent [-- args]` | the default one of them |
 | `copy [file]` | a file (or stdin) to the terminal clipboard over OSC 52 |
 | `reap [--list] [--yes] [--expired\|--destroy] [--shelf-days days] [--empty-after days] [<project>] [<task>]` | put finished tasks away: stop the stack and shelve; nothing is deleted unless `--expired` or `--destroy` says so |
 | `unreap [<project>] [<task>]` | take a shelved task back |
 | `trust [<project>] [<task>] [--check]` | approve a worktree's `.dev/` and compose files to execute |
 | `secret set [--shared \| <project>] <NAME>` / `secret ls [<project>]` / `secret rm [--shared \| <project>] <NAME>` | store a secret without editing config (the value from stdin, or a prompt that does not echo), list what a project's tasks get and how each task holds it, remove a stored one; never prints a value |
-| `sleep [--apply] [--json] [--idlest] [--idle-hours h]` | stop the stacks nobody has used for a while; nothing is deleted, and `up`, `sh` or `agent` brings one back |
+| `sleep [--apply] [--json] [--idlest] [--idle-hours h]` | stop the stacks nobody has used for a while; nothing is deleted, and `up`, `sh` or starting an agent brings one back |
 | `doctor [--fix [--yes]] [--no-fetch]` | sweep for what `reap` does not take: stale work, stray files, orphaned routes and stacks, dangling images and volumes, merged branches; then your own checks |
-| `env [<project>] [<task>] [--json]` | what of yours enters a task, and from where: its secrets (layer, source, how its env file holds each), carry list, agent (command, arguments, variable names, mounts) and your compose files; never a value |
+| `env [<project>] [<task>] [--json]` | what of yours enters a task, and from where: its secrets (layer, source, how its env file holds each), carry list, agents (command, arguments, variable names, mounts) and your compose files; never a value |
 | `which [<project>] [<task>]` | print `<project> <slug>` for the task the names (or the directory you stand in) mean, for scripts |
 | `sync` | regenerate the router's config from the route records and reload it (after a boot, or a record edited by hand) |
 | `share <file.html> [name] [--dir d]` | bundle a page and what it loads into one self-contained HTML file |
@@ -306,7 +307,7 @@ rootless podman, `user:` on docker for Linux, nothing on Docker Desktop;
 for `app` and every service listed in `code`),
 loopback-only publishing of `[ports]` entries that name a `container` port,
 the `.bare` mount at the same absolute path so a worktree's `.git` file
-resolves inside (for the same services), the manifest's extra mounts, the agent's mounts, and the
+resolves inside (for the same services), the manifest's extra mounts, every agent's mounts, and the
 carry directories (the shared one and the project's own). Nothing for the
 user to write, and nothing that drifts.
 
@@ -391,14 +392,15 @@ your config, by project (next section), never in the project's repository.
 ### Shared and per-project settings
 
 What is yours comes in two layers. **Shared** is what every project's tasks
-get: the top-level `[secrets]`, `[carry.*]` and `[agent]` tables.
+get: the top-level `[secrets]`, `[carry.*]`, `[agents.*]` and `[agent]` tables.
 **Per-project** is what one project's tasks get, the same tables under
 `[projects.<name>]`, added on top and winning where a name is in both.
 Nothing declared for one project ever enters another's task. A knowledge
 base every project uses is shared; the error tracker one client uses is
 that project's. `rickyard env [<project>] [<task>]` says, for one task,
 what enters it from each layer and from where, without a value (`--json`
-for a script: `format: 1`, fields only ever added, like `ls --json`).
+for a script: `format: 1`, fields only ever added, like `ls --json`; there
+`agents` lists every agent and `agent` is the default one).
 
 **An example, with Claude Code as the agent.** Your notes server is one
 every project's sessions should have, so it is registered with the agent
@@ -415,7 +417,7 @@ TRACKER_TOKEN = "file:acme/TRACKER_TOKEN"    # or: rickyard secret set acme TRAC
 source = "~/.config/rickyard/mcp/acme.json"  # yours, not the project's
 dest   = "~/.config/rickyard/mcp/acme.json"  # the same path in the container (the agent's HOME is yours)
 
-[projects.acme.agent]
+[projects.acme.agents.claude]
 args = ["--mcp-config=/home/you/.config/rickyard/mcp/acme.json"]
 ```
 
@@ -492,43 +494,107 @@ the tool can say "this project wants GH_TOKEN and you have not provided
 one", but a declaration reads nothing. A team member brings a token however
 they like.
 
-## The agent
+## The agents
+
+An agent is a command of yours that rickyard starts in a task. Name each one,
+and `rickyard <name>` starts it:
+
+```toml
+[agents.claude]
+preset = "claude"           # fills in command, mounts, env, carry, install, sessions
+
+[agents.codex]
+preset = "codex"
+
+[agents.aider]              # any other tool: say what to run
+command = "aider"
+mounts  = ["~/.aider.conf.yml"]
+
+[agent]
+default = "codex"           # what `rickyard agent` starts
+```
+
+```sh
+rickyard aider                               # in the task you stand in
+rickyard codex shop fix-login --some-flag    # names, then the agent's own arguments
+rickyard agent                               # the default
+```
+
+The names are yours; rickyard has none of its own. An `[agents.<name>]` table
+takes these keys:
+
+| key | what |
+|---|---|
+| `preset` | `claude` or `codex`: fills in whatever the table does not set |
+| `command` | a program and its arguments: a list, or a string split as a shell would, as in compose |
+| `args` | after the command's own arguments, before what you type |
+| `mounts` | files and directories mounted at their host paths, `:ro` allowed; replaces the preset's list |
+| `env` | variables set when this agent starts, and for no other agent |
+| `carry` | carry the host's binary into the container (below) |
+| `install` | how to install it in the container when it cannot be carried |
+| `sessions` | where it files one directory's sessions, with `{cwd}` for that directory (below) |
+
+The `claude` preset mounts `~/.claude`, `~/.claude.json` and
+`~/.gitconfig:ro`; when `~/.claude/.claude.json` exists it drops
+`~/.claude.json` (a file mount goes stale) and sets `CLAUDE_CONFIG_DIR`. The
+`codex` preset mounts `~/.codex` and `~/.gitconfig:ro`.
+
+**One agent, the short way.** An `[agent]` block with a `preset` or a
+`command` takes the same keys and is an agent too. It is the default, and
+goes by its preset's name, else by its command's file name: with only
 
 ```toml
 [agent]
-preset = "claude"           # or "codex": fills in command, mounts, env, carry, install
-# command = "claude --model opus"  # or ["claude", "--model", "opus"]
-# args    = ["--verbose"]          # after the command's own, before what you type
-# mounts  = ["~/.claude", "~/.claude.json", "~/.gitconfig:ro"]   # at their host paths; the claude preset
-#                                  # drops ~/.claude.json (a file mount goes stale) and sets
-#                                  # CLAUDE_CONFIG_DIR when ~/.claude/.claude.json exists
-# env     = { DISABLE_AUTOUPDATER = "1" }
-# carry   = true
-# install = "curl -fsSL https://claude.ai/install.sh | bash"
-# sessions = "~/.claude/projects/{cwd}"   # where it files one directory's sessions (the claude preset)
+preset = "claude"           # or "codex"
 ```
 
-`command` is a program and its arguments, a list or a string split as a shell
-would, as in compose. `args` follow them, and what you type after the task
-follows those.
+both `rickyard agent` and `rickyard claude` start it.
 
-`[projects.<name>.agent]` takes the same keys for one project's tasks, on
-top of `[agent]`. A key it sets replaces the shared one, except that `env`
-is merged (the project's winning where both name a variable) and `mounts`
-and `args` are added to the shared ones; a project's mount of a path the
-shared list already mounts replaces that one, `:ro` or not, since a runtime
-refuses one path mounted twice. A project's `command` replaces the
-shared command and the shared `args` with it, so a project that must can
-start from nothing:
+**Which one is the default.** The project's `[projects.<name>.agent]
+default`, then `[agent] default`, then the agent an `[agent]` block defines,
+then the only one configured. When none of these settles it, `agent` fails
+and lists the names, and so does a `default` that is not one of them.
+
+**One project's own.** `[projects.<project>.agents.<name>]` takes the same
+keys for one project's tasks, on top of `[agents.<name>]`, or defines an
+agent only that project has. A key it sets replaces the shared one, except
+that `env` is merged (the project's winning where both name a variable) and
+`mounts` and `args` are added to the shared ones; a project's mount of a path
+the shared list already mounts replaces that one, `:ro` or not. A project's
+`command` replaces the shared command and the shared `args` with it, so a
+project that must can start from nothing. `[projects.<project>.agent]` sits
+on the `[agent]` block the same way, and may set the project's `default`:
 
 ```toml
-[projects.acme.agent]
-args  = ["--add-dir", "~/notes/acme"]   # after the shared command and args
+[projects.acme.agents.aider]
+args  = ["--read", "~/notes/acme.md"]   # after the shared command and args
 env   = { TRACKER_PROJECT = "acme" }
+
+[projects.acme.agent]
+default = "aider"
 ```
 
-`agent` runs the command in the task's app container when the project runs
-a compose stack, on the host otherwise, and says which. Its config and
+A project's named table sits on a shared `[agent]` block of that name, and
+the other way round. Within one layer an agent is set up in one place: an
+`[agent]` block and an `[agents.<name>]` table for the same name is an error.
+
+**A name rickyard uses itself.** Its own commands win, so an agent called
+`test` is not what `rickyard test` runs; that says so, and
+`rickyard agent/test` starts the agent. `agent/<name>` works for every agent.
+
+**Every agent's files are mounted.** `up` mounts the files of all the agents
+configured for the project, so you can switch between them, or run two side
+by side, without recreating the stack. It also means that inside the
+container each agent can read, and mostly write, the others' configuration
+and logins: do not configure an agent for a project where you would not trust
+it with those. A path several agents mount is mounted once, and writable if
+any of them asks for that (`up` says so). A stack that was already up when
+you added an agent does not have its files; starting that agent names what is
+missing, and `rickyard up` mounts it, in a new container: whatever still runs in
+the old one ends.
+
+An agent runs in the task's app container when the project runs
+a compose stack, on the host otherwise, and rickyard says which. Its config and
 credentials are mounted at their host paths with `HOME` set to match.
 `sh` keeps the container's own `HOME`; a mounted `~/.gitconfig` is named to
 git there with `GIT_CONFIG_GLOBAL`, so a commit made by hand has your name.
@@ -555,13 +621,13 @@ image's own copy runs and the preset's in-container `install` command is
 what to point at. The tool carries itself the same way, so `rickyard copy`
 works from inside.
 
-**A session folder per task.** `sessions` says where the agent files one
+**A session folder per task.** `sessions` says where an agent files one
 working directory's sessions, with `{cwd}` standing for that directory with
 everything but letters and digits as `-` (the `claude` preset:
 `~/.claude/projects/{cwd}`). Every task's container works in the same
 directory, so without help every task would share one folder; the generated
 override mounts the task's own host folder (named for its worktree) over
-it. `agent --resume` then offers that task's conversations and nobody
+it. Resuming then offers that task's conversations and nobody
 else's, and the folder is the same one whether the agent ran inside or on
 the host. rickyard never opens a file in it. (The name is the agent's, with
 every separator a dash, so two worktrees whose paths differ only in where
@@ -671,8 +737,8 @@ could not be done. Shelving never needs the stack's trust approval to
 succeed: a stack that will not stop is named and the task is shelved anyway.
 
 **What is kept of a deleted task's agent sessions.** When `--expired` or
-`--destroy` deletes a task, its session folder (see `[agent] sessions`) is
-moved to `<state>/history/<project>--<slug>.<time>/` and deleted from there
+`--destroy` deletes a task, each agent's session folder for it (see `sessions` in
+[The agents](#the-agents)) is moved to `<state>/history/<project>--<slug>.<time>/` and deleted from there
 after `[reap] history_days` (30). `history_days = 0` keeps none: the folder
 goes with the task. It is moved, never opened; if it cannot be moved it is
 left where it was and named. So is a folder another worktree shares: the
@@ -691,7 +757,7 @@ record stay, and the stack comes back as it was on `up`, or on `sh` or
 `agent`, which wake a stack that was put to sleep (not one you took down).
 Without `--apply` it only reports; `--json` is `format: 1`.
 
-"Used" is the newest of: the agent's last session file for the task
+"Used" is the newest of: any agent's last session file for the task
 (modification times only), the last commit, the newest uncommitted file,
 and when the stack was last brought up. A stack that cannot be dated is
 never stopped, and neither is one still coming up. `[sleep] busy` names a
@@ -832,11 +898,18 @@ admin   = "localhost:2020"        # rickyard's Caddy, never one you share
 [secrets]                         # every project's tasks: see "Secrets"
 # NOTES_TOKEN = "env:MY_NOTES_TOKEN"
 
+[agent]
+# default = "codex"               # what `rickyard agent` starts, when there are several
+
+# [agents.<name>]                  # what `rickyard <name>` starts: see "The agents"
+# preset = "codex"                 # or "claude", or command = "…"
+
 [projects.acme]
 # compose = ["acme.box.yml"]       # your own compose files, merged last: what is true of this machine
                                   # (memory ceilings, credential mounts), not of the project
 # [projects.acme.secrets]          # acme's own secrets, on top of [secrets]
-# [projects.acme.agent]            # acme's own agent settings, on top of [agent]: see "The agent"
+# [projects.acme.agents.<name>]    # acme's own settings for that agent, or an agent only acme has: see "The agents"
+# [projects.acme.agent]            # the same on top of [agent]; default = "…" is acme's own default
 # [projects.acme.carry.<name>]     # acme's own carry entries, on top of [carry.*]
 
 [reap]

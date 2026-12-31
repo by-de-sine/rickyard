@@ -750,3 +750,133 @@ fn a_relative_config_path_still_mounts_at_an_absolute_path() {
         "{text}\n{err}"
     );
 }
+
+#[test]
+fn a_projects_named_agents_sit_on_the_shared_ones_or_are_its_own() {
+    let f = Fixture::new();
+    f.init_project("alpha");
+    f.init_project("beta");
+    f.task("alpha", "t1");
+    f.task("beta", "u1");
+    for name in ["one-cli", "two-cli", "own-cli"] {
+        f.native_agent(name, "1.0.0");
+    }
+    f.write_config(
+        "[agent]\ndefault = \"one\"\n\
+         [agents.one]\ncommand = \"one-cli\"\nargs = [\"--shared\"]\nenv = { FAKE_ENV = \"shared\" }\n\
+         [agents.two]\ncommand = \"two-cli\"\n\
+         [projects.alpha.agent]\ndefault = \"two\"\n\
+         [projects.alpha.agents.one]\nargs = [\"--alpha\"]\nenv = { FAKE_ENV = \"alpha\" }\n\
+         [projects.alpha.agents.own]\ncommand = \"own-cli\"\n",
+    );
+    let out = stdout_of(f.cmd().args(["one", "alpha", "t1"]));
+    assert!(out.contains("args=[--shared --alpha]"), "{out}");
+    assert!(out.contains("env=alpha"), "{out}");
+    let out = stdout_of(f.cmd().args(["one", "beta", "u1"]));
+    assert!(out.contains("args=[--shared]"), "{out}");
+    assert!(out.contains("env=shared"), "{out}");
+    // the project's default, else the shared one
+    let out = stdout_of(f.cmd().args(["agent", "alpha", "t1"]));
+    assert!(out.contains("two-cli"), "{out}");
+    let out = stdout_of(f.cmd().args(["agent", "beta", "u1"]));
+    assert!(out.contains("one-cli"), "{out}");
+    // an agent only one project has
+    let out = stdout_of(f.cmd().args(["own", "alpha", "t1"]));
+    assert!(out.contains("own-cli"), "{out}");
+    f.cmd()
+        .args(["own", "beta", "u1"])
+        .assert()
+        .failure()
+        .stderr(contains("own is not an agent of beta's; it has one, two"));
+}
+
+#[test]
+fn an_agent_block_and_named_tables_meet_across_layers_but_not_in_one() {
+    let f = Fixture::new();
+    f.init_project("alpha");
+    f.task("alpha", "t1");
+    f.native_agent("fake-agent", "1.0.0");
+    // a project's named table sits on the shared block of that name
+    f.write_config(
+        "[agent]\ncommand = \"fake-agent --shared\"\n\
+         [projects.alpha.agents.fake-agent]\nargs = [\"--alpha\"]\n",
+    );
+    let out = stdout_of(f.cmd().args(["agent", "alpha", "t1"]));
+    assert!(out.contains("args=[--shared --alpha]"), "{out}");
+    // and a project's block on the shared named table
+    f.write_config(
+        "[agents.fake-agent]\ncommand = \"fake-agent\"\nenv = { FAKE_ENV = \"shared\" }\n\
+         [projects.alpha.agent]\ncommand = \"fake-agent --alpha\"\n",
+    );
+    let out = stdout_of(f.cmd().args(["agent", "alpha", "t1"]));
+    assert!(out.contains("args=[--alpha]"), "{out}");
+    assert!(out.contains("env=shared"), "{out}");
+    // two tables for one agent in one layer: neither is guessed at
+    f.write_config(
+        "[agent]\ncommand = \"fake-agent\"\n[agents.fake-agent]\ncommand = \"fake-agent --x\"\n",
+    );
+    f.cmd()
+        .args(["agent", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains(
+            "[agent] and [agents.fake-agent] both set up fake-agent",
+        ));
+    // settings on a block that names no agent are not dropped in silence
+    f.write_config(
+        "[agents.one]\ncommand = \"fake-agent\"\n[projects.alpha.agent]\nargs = [\"--lost\"]\n",
+    );
+    f.cmd()
+        .args(["agent", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("[projects.alpha.agents.<name>]"))
+        .stdout(contains("args=[]"));
+    // a table that says nothing to run is named
+    f.write_config("[agents.one]\nargs = [\"--x\"]\n");
+    f.cmd()
+        .args(["one", "alpha", "t1"])
+        .assert()
+        .failure()
+        .stderr(contains("[agents.one] names no program"));
+}
+
+#[test]
+fn env_lists_every_agent_and_keeps_the_default_where_it_was() {
+    let f = Fixture::new();
+    f.init_project("alpha");
+    f.task("alpha", "t1");
+    let agents = "[agents.one]\ncommand = \"one-cli --x\"\nenv = { ONE = \"s3cret-ish\" }\n\
+                  [agents.two]\npreset = \"nope\"\n[agents.test]\ncommand = \"three-cli\"\n";
+    f.write_config(&format!("{agents}[agent]\ndefault = \"one\"\n"));
+    let json = |f: &Fixture| -> serde_json::Value {
+        let out = stdout_of(f.cmd().args(["env", "alpha", "t1", "--json"]));
+        assert!(!out.contains("s3cret-ish"), "{out}");
+        serde_json::from_str(&out).unwrap()
+    };
+    let doc = json(&f);
+    assert_eq!(doc["format"], 1);
+    assert_eq!(doc["agent"]["command"], "one-cli");
+    assert!(doc["agent_error"].is_null());
+    let rows = doc["agents"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["name"], "one");
+    assert_eq!(rows[0]["default"], true);
+    assert_eq!(rows[0]["settings"], doc["agent"]);
+    assert_eq!(rows[1]["start"], "rickyard agent/test");
+    assert_eq!(rows[2]["default"], false);
+    assert!(rows[2]["settings"].is_null());
+    assert!(rows[2]["error"].as_str().unwrap().contains("nope"));
+    let out = stdout_of(f.cmd().args(["env", "alpha", "t1"]));
+    assert!(
+        out.contains("one  `rickyard one`, and `rickyard agent`: the default"),
+        "{out}"
+    );
+    assert!(out.contains("does not resolve"), "{out}");
+    // no telling which is the default: said, and every agent still listed
+    f.write_config(agents);
+    let doc = json(&f);
+    assert!(doc["agent"].is_null());
+    assert!(doc["agent_error"].as_str().unwrap().contains("no default"));
+    assert_eq!(doc["agents"].as_array().unwrap().len(), 3);
+}

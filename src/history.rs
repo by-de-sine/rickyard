@@ -30,12 +30,18 @@ fn days(paths: &Paths) -> u64 {
     paths.user.reap.history_days.unwrap_or(HISTORY_DAYS)
 }
 
-/// The task's session folder on the host, if the agent keeps one per
-/// working directory and this task has one.
-pub fn sessions(paths: &Paths, task: &Task) -> Option<PathBuf> {
-    let agent = crate::agent::configured(paths, &task.project.name).ok()??;
-    let dir = crate::agent::sessions_dir(&agent, &task.dir)?;
-    dir.is_dir().then_some(dir)
+/// The task's session folders on the host: one for each agent that keeps one
+/// per working directory and has one for this task. Two agents may file in
+/// the same folder, or one inside another's; it is listed, and moves, once.
+pub fn sessions(paths: &Paths, task: &Task) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = crate::agent::for_project(paths, &task.project.name)
+        .into_iter()
+        .filter_map(|named| crate::agent::sessions_dir(&named.agent.ok()?, &task.dir))
+        .filter(|dir| dir.is_dir())
+        .collect();
+    dirs.sort(); // an outer folder before what is in it
+    dirs.dedup_by(|inner, outer| inner.starts_with(outer));
+    dirs
 }
 
 /// Another worktree whose sessions are in the same folder, by its label.
@@ -47,22 +53,25 @@ pub fn sessions(paths: &Paths, task: &Task) -> Option<PathBuf> {
 /// the folder, since "could not look" is not "nobody else".
 pub fn shared_with(paths: &Paths, task: &Task, sessions: &Path) -> Result<Option<String>> {
     for project in crate::layout::projects(&paths.root)? {
-        // each project's tasks file their sessions where its own agent says;
-        // a project whose agent is not configured files none, and one whose
-        // agent does not resolve cannot say where it files them
-        let Some(agent) = crate::agent::configured(paths, &project.name)
-            .with_context(|| format!("{}'s agent", project.name))?
-        else {
-            continue;
-        };
+        // each project's tasks file their sessions where its own agents say;
+        // a project with no agent configured files none, and one with an
+        // agent that does not resolve cannot say where that one files them
+        let agents = crate::agent::all(paths, &project.name)
+            .with_context(|| format!("{}'s agents", project.name))?;
         let mut others: Vec<Task> = project
             .task(crate::layout::INTEGRATION_DIR)
             .into_iter()
             .collect();
         others.extend(project.tasks()?);
         for other in others {
+            // the same folder, or one inside the other: moving it takes both
+            let shares =
+                |theirs: PathBuf| theirs.starts_with(sessions) || sessions.starts_with(&theirs);
             if other.dir != task.dir
-                && crate::agent::sessions_dir(&agent, &other.dir).as_deref() == Some(sessions)
+                && agents
+                    .iter()
+                    .filter_map(|agent| crate::agent::sessions_dir(agent, &other.dir))
+                    .any(shares)
             {
                 return Ok(Some(other.label()));
             }

@@ -40,7 +40,7 @@ area:
 |---|---|
 | `tests/tasks.rs` | layout, `init`, `task`, name resolution, trust, `ls`, `complete` |
 | `tests/stack.rs` | the stack engine: ports, env file, override, hooks, launch, routes, secrets |
-| `tests/agent.rs` | `agent`, carry-in, presets, `copy` |
+| `tests/agent.rs` | `agent` and agents by name, carry-in, presets, `copy` |
 | `tests/lifecycle.rs` | the forge, lifecycle words and flags, `reap`, the Caddyfile |
 | `tests/upkeep.rs` | `which`, `sync`, `sleep`, `doctor`, the carry list, `share` |
 | `tests/layers.rs` | shared and per-project secrets, carry and agent settings |

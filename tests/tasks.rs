@@ -1189,3 +1189,31 @@ fn init_a_new_project_pushes_to_a_relative_remote_and_the_transport_gh_chose() {
             "created https://git.example.com/someone/onprem.git",
         ));
 }
+
+#[test]
+fn complete_offers_agents_as_commands_that_take_what_agent_takes() {
+    let f = Fixture::new();
+    f.init_project("alpha");
+    f.task("alpha", "a1");
+    f.write_config(
+        "[agents.wizard]\ncommand = \"w\"\n[agents.test]\ncommand = \"t\"\n\
+         [projects.alpha.agents.local]\ncommand = \"l\"\n",
+    );
+    let complete = |args: &[&str]| {
+        let out = f.cmd().arg("complete").args(args).assert().success();
+        String::from_utf8_lossy(&out.get_output().stdout).into_owned()
+    };
+    for args in [&["verbs"][..], &["line", "1", "wi"]] {
+        let out = complete(args);
+        for word in ["agent", "wizard", "local", "test", "agent/test"] {
+            assert_eq!(out.lines().filter(|l| *l == word).count(), 1, "{out}");
+        }
+    }
+    for word in ["agent", "wizard", "agent/test"] {
+        assert_eq!(complete(&["line", "2", word, ""]), "a1\nalpha\n");
+        assert_eq!(complete(&["line", "3", word, "alpha", ""]), "a1\n");
+        // what follows the first option is the agent's own
+        assert_eq!(complete(&["line", "4", word, "a1", "--branch", ""]), "");
+    }
+    assert_eq!(complete(&["line", "2", "nobody", ""]), "");
+}

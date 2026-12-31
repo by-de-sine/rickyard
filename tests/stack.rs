@@ -1263,3 +1263,62 @@ fn a_manifest_that_does_not_parse_still_leaves_the_shell() {
         .failure()
         .stderr(contains("stack.toml"));
 }
+
+#[test]
+fn every_agents_files_are_mounted_and_a_shared_path_once() {
+    let f = Fixture::new();
+    f.project_with("alpha", &as_refs(&compose_files(24210)));
+    f.trusted_task("alpha", "t1");
+    for dir in [".claude", ".codex", ".third"] {
+        std::fs::create_dir_all(f.home.join(dir)).unwrap();
+    }
+    f.write(&f.home.join(".gitconfig"), "[user]\nname = A\n");
+    let config = "[agents.claude]\npreset = \"claude\"\n[agents.codex]\npreset = \"codex\"\n\
+                  [agents.again]\npreset = \"claude\"\n[agents.broken]\npreset = \"nope\"\n\
+                  [carry.third]\nsource = \"~/.third\"\nmode = \"read-only\"\n";
+    f.write_config(config);
+    // what is mounted at a path in the container, whole lines
+    let at = |f: &Fixture, path: &str| -> Vec<String> {
+        let inside = f.home.join(path).display().to_string();
+        f.read(&f.state.join("tasks/alpha--t1/override.yml"))
+            .lines()
+            .filter(|l| {
+                l.ends_with(&format!(":{inside}\"")) || l.ends_with(&format!(":{inside}:ro\""))
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    f.cmd()
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(contains("agent broken does not resolve"));
+    for path in [
+        ".claude",
+        ".codex",
+        ".gitconfig",
+        ".claude/projects/-app",
+        ".third",
+    ] {
+        assert_eq!(at(&f, path).len(), 1, "{path}: {:?}", at(&f, path));
+    }
+    assert!(at(&f, ".gitconfig")[0].ends_with(":ro\""));
+
+    // writable wins, whichever comes first, and an agent's over the carry list's
+    f.write_config(&format!(
+        "{config}[agents.writer]\ncommand = \"w\"\nmounts = [\"~/.gitconfig\", \"~/.third/\"]\n"
+    ));
+    f.cmd()
+        .args(["up", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(
+            contains(".gitconfig is mounted writable: writer asks for that")
+                .and(contains(".third is mounted for writer already")),
+        );
+    for path in [".gitconfig", ".third"] {
+        let lines = at(&f, path);
+        assert_eq!(lines.len(), 1, "{path}: {lines:?}");
+        assert!(!lines[0].ends_with(":ro\""), "{lines:?}");
+    }
+}

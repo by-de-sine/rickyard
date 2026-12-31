@@ -1,10 +1,18 @@
-//! The coding agent: whatever command the user configured, run where the
-//! toolchain is. `claude` is only the example. An `[agent]` block in user
-//! config carries `command`, `args`, `mounts`, `env`, `carry`, `install` and
-//! `sessions`; presets for Claude Code and Codex make the common case one
-//! line. `[projects.<name>.agent]` takes the same keys for one project's
-//! tasks, on top of `[agent]`: see `resolve` for how the two combine, and
-//! `for_project`, the one way any verb gets the agent for a task.
+//! The coding agents: whatever commands the user configured, run where the
+//! toolchain is. An `[agents.<name>]` table in user config carries `preset`,
+//! `command`, `args`, `mounts`, `env`, `carry`, `install` and `sessions`, and
+//! `rickyard <name>` starts it; presets for Claude Code and Codex make the
+//! common case one line. `[projects.<project>.agents.<name>]` takes the same
+//! keys for one project's tasks, on top: see `resolve` for how the two
+//! combine.
+//!
+//! An `[agent]` block with a `preset` or a `command` is an agent too, named
+//! after either, and `[projects.<project>.agent]` sits on it the same way.
+//! `[agent] default` says which one `rickyard agent` starts.
+//!
+//! `for_project` is the one way any verb learns a task's agents, so the one
+//! that runs, the files and session folders the override mounts, what `reap`
+//! keeps and the clock `sleep` reads all agree.
 //!
 //! Carry-in: for agents distributed as a single native binary, the host's
 //! copy is carried into the container on entry, version-stamped, installed
@@ -15,20 +23,25 @@
 //! macOS host included, the image's own copy runs and the preset's
 //! in-container `install` command is what to point at.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::config::{expand_tilde, Paths};
 use crate::runtime::Runtime;
-use crate::ui;
+use crate::ui::{self, BIN};
 
 /// Where carried binaries live on the host, and where they are mounted.
 pub const CARRY_MOUNT: &str = "/opt/rickyard/carry";
 
-#[derive(Debug, Clone, Default, Deserialize)]
+/// One agent's settings: `[agents.<name>]`, or those in `[agent]`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct AgentConfig {
+    /// `[agent]` only: the name of the agent `rickyard agent` starts. Beside
+    /// the settings, not around them: a flattened struct would cost a config
+    /// error its line number.
+    pub default: Option<String>,
     /// `claude` or `codex`: fills in whatever is not set below.
     pub preset: Option<String>,
     /// A program and its arguments: a list, or a string split as a shell
@@ -50,7 +63,18 @@ pub struct AgentConfig {
     pub sessions: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+impl AgentConfig {
+    /// No setting of an agent's own; `default` is not one.
+    fn is_empty(&self) -> bool {
+        *self
+            == AgentConfig {
+                default: self.default.clone(),
+                ..Default::default()
+            }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum CommandLine {
     Line(String),
@@ -133,31 +157,205 @@ pub fn host_tz() -> Option<String> {
     text.split_once("zoneinfo/").map(|(_, z)| z.to_string())
 }
 
-/// The agent a project's tasks run: `[agent]`, with the project's
-/// `[projects.<name>.agent]` on top. Every verb that needs the agent for a
-/// task asks here, so the one that runs, the session folder the override
-/// mounts and the clock `sleep` reads all agree.
-pub fn for_project(paths: &Paths, project: &str) -> Result<Agent> {
-    configured(paths, project)?.ok_or_else(|| {
-        anyhow::anyhow!(
-            "no agent configured: set [agent] preset = \"claude\" (or \"codex\"), or \
-             command = \"…\", in your config"
-        )
-    })
+/// The names `preset` takes.
+pub const PRESETS: &[&str] = &["claude", "codex"];
+
+/// One agent a project's tasks can start. One that does not resolve is still
+/// listed, with why: its name is taken, its files and its sessions exist, and
+/// a verb that needs to know where cannot treat it as absent.
+pub struct Named {
+    pub name: String,
+    pub agent: Result<Agent>,
 }
 
-/// `for_project`, but `None` when neither layer names an agent: what a
-/// verb that only looks at the agent's traces needs, since "none" is an
-/// answer there and a configuration that does not resolve is not.
-pub fn configured(paths: &Paths, project: &str) -> Result<Option<Agent>> {
+/// Every agent configured for a project's tasks, by name: the `[agents.*]`
+/// tables, shared and the project's own, and the one an `[agent]` block
+/// defines. In each of the two layers one table sets an agent up; two would
+/// leave no answer to which wins, so that is an error on that agent.
+pub fn for_project(paths: &Paths, project: &str) -> Vec<Named> {
+    let user = &paths.user;
+    let own = paths.project_config(project);
+    let block = block_name(&user.agent, &own.agent);
+    let names: BTreeSet<&String> = user
+        .agents
+        .keys()
+        .chain(own.agents.keys())
+        .chain(&block)
+        .collect();
+    let own_prefix = format!("projects.{project}.");
+    names
+        .into_iter()
+        .map(|name| {
+            let in_block = block.as_ref() == Some(name);
+            let layer = |prefix: &str, block: &AgentConfig, named: Option<&AgentConfig>| {
+                let block = Some(block).filter(|b| in_block && !b.is_empty());
+                one_table(name, prefix, block, named)
+            };
+            let agent = layer("", &user.agent, user.agents.get(name)).and_then(|shared| {
+                let own = layer(&own_prefix, &own.agent, own.agents.get(name))?;
+                resolve((&shared.0, &shared.1), (&own.0, &own.1))
+            });
+            Named {
+                name: name.clone(),
+                agent,
+            }
+        })
+        .collect()
+}
+
+/// The table that sets an agent up in one layer, and what it is called there:
+/// the `[agent]` block when that is where the agent is, else the agent's own.
+fn one_table(
+    name: &str,
+    prefix: &str,
+    block: Option<&AgentConfig>,
+    named: Option<&AgentConfig>,
+) -> Result<(AgentConfig, String)> {
+    let table = format!("[{prefix}agents.{name}]");
+    match (block, named) {
+        (Some(_), Some(_)) => {
+            bail!("[{prefix}agent] and {table} both set up {name}; keep one of them")
+        }
+        (Some(block), None) => Ok((block.clone(), format!("[{prefix}agent]"))),
+        (None, named) => Ok((named.cloned().unwrap_or_default(), table)),
+    }
+}
+
+/// `for_project` where every one has to resolve: for a verb that acts on
+/// where the agents keep their files, "could not tell" is not "nowhere".
+pub fn all(paths: &Paths, project: &str) -> Result<Vec<Agent>> {
+    for_project(paths, project)
+        .into_iter()
+        .map(|n| n.agent.with_context(|| format!("agent {}", n.name)))
+        .collect()
+}
+
+/// The name of the agent an `[agent]` block defines, a project's block on top
+/// of the shared one: its preset's, else its command's file name.
+fn block_name(shared: &AgentConfig, own: &AgentConfig) -> Option<String> {
+    if let Some(preset) = own.preset.as_ref().or(shared.preset.as_ref()) {
+        return Some(preset.clone());
+    }
+    let command = own.command.as_ref().or(shared.command.as_ref())?;
+    Some(
+        command
+            .split("[agent]")
+            .ok()
+            .and_then(|(program, _)| {
+                let name = Path::new(&program).file_name()?;
+                Some(name.to_string_lossy().into_owned())
+            })
+            // a line that names no program is an agent that does not
+            // resolve, and starting it says why
+            .unwrap_or_else(|| "agent".to_string()),
+    )
+}
+
+/// Every name configured anywhere, and whether the user chose it, as the key
+/// of an `[agents.<name>]` table. The others come from an `[agent]` block.
+pub fn names(paths: &Paths) -> BTreeMap<String, bool> {
+    let user = &paths.user;
+    let mut out: BTreeMap<String, bool> = BTreeMap::new();
+    let none = AgentConfig::default();
+    for own in std::iter::once(&none).chain(user.projects.values().map(|p| &p.agent)) {
+        out.extend(block_name(&user.agent, own).map(|n| (n, false)));
+    }
+    let projects = user.projects.values().flat_map(|p| p.agents.keys());
+    out.extend(
+        user.agents
+            .keys()
+            .chain(projects)
+            .map(|n| (n.clone(), true)),
+    );
+    out
+}
+
+/// The agent `rickyard agent` starts in a project's tasks: the project's
+/// `default`, the shared one, the one an `[agent]` block defines, or the only
+/// one there is. `None` when none is configured at all.
+pub fn default_name(paths: &Paths, project: &str, agents: &[Named]) -> Result<Option<String>> {
     let shared = &paths.user.agent;
     let own = paths.project_config(project).agent;
-    if [&shared.preset, &own.preset].iter().all(|p| p.is_none())
-        && [&shared.command, &own.command].iter().all(|c| c.is_none())
-    {
-        return Ok(None);
+    let table = format!("[projects.{project}.agent]");
+    for (table, default) in [(table.as_str(), &own.default), ("[agent]", &shared.default)] {
+        let Some(name) = default else { continue };
+        if !agents.iter().any(|a| &a.name == name) {
+            bail!(
+                "{table} default = {name:?}, which is not an agent of {project}'s; {}",
+                listed(agents)
+            );
+        }
+        return Ok(Some(name.clone()));
     }
-    resolve(shared, project, &own).map(Some)
+    if let Some(name) = block_name(shared, &own) {
+        return Ok(Some(name));
+    }
+    match agents {
+        [] => Ok(None),
+        [one] => Ok(Some(one.name.clone())),
+        _ => bail!(
+            "{project} has several agents and no default: {}; start one by name \
+             (`{BIN} {}`), or set [agent] default = \"…\" in your config",
+            join(agents),
+            crate::cli::agent_word(&agents[0].name)
+        ),
+    }
+}
+
+/// The agent to start in a project's task: the one named, else the default.
+pub fn pick(paths: &Paths, project: &str, name: Option<&str>) -> Result<(String, Agent)> {
+    let mut agents = for_project(paths, project);
+    let name = match name {
+        Some(name) => name.to_string(),
+        None => default_name(paths, project, &agents)?.ok_or_else(|| {
+            anyhow!(
+                "no agent configured: set [agent] preset = \"claude\" (or \"codex\"), or \
+                 command = \"…\", in your config"
+            )
+        })?,
+    };
+    match agents.iter().position(|a| a.name == name) {
+        Some(i) => Ok((name, agents.swap_remove(i).agent?)),
+        None => bail!("{name} is not an agent of {project}'s; {}", listed(&agents)),
+    }
+}
+
+fn join(agents: &[Named]) -> String {
+    let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
+    names.join(", ")
+}
+
+fn listed(agents: &[Named]) -> String {
+    match agents {
+        [] => "it has none".to_string(),
+        some => format!("it has {}", join(some)),
+    }
+}
+
+/// Settings written in an `[agent]` block that names no agent, where agents
+/// are configured by name: they sit on nothing, which is worth saying.
+pub fn stray(paths: &Paths, project: &str) -> Option<String> {
+    let shared = &paths.user.agent;
+    let own = paths.project_config(project);
+    let by_name = !paths.user.agents.is_empty() || !own.agents.is_empty();
+    let own = own.agent;
+    if !by_name || block_name(shared, &own).is_some() {
+        return None;
+    }
+    let (table, named) = if !own.is_empty() {
+        (
+            format!("[projects.{project}.agent]"),
+            format!("[projects.{project}.agents.<name>]"),
+        )
+    } else if !shared.is_empty() {
+        ("[agent]".to_string(), "[agents.<name>]".to_string())
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{table} has settings but no preset or command, so they reach no agent here; \
+         one agent's settings go in {named}"
+    ))
 }
 
 fn preset(name: Option<&str>, table: &str) -> Result<Option<Agent>> {
@@ -174,26 +372,29 @@ fn preset(name: Option<&str>, table: &str) -> Result<Option<Agent>> {
             // codex files sessions by date, not by directory
             sessions: None,
         }),
-        Some(other) => bail!("{table} preset = {other:?}; one of claude, codex"),
+        Some(other) => bail!("{table} preset = {other:?}; one of {}", PRESETS.join(", ")),
     })
 }
 
-/// The shared `[agent]` and a project's own on top. A key the project sets
-/// replaces the shared one (`preset`, `carry`, `install`, `sessions`), except
-/// that `env` is merged with the project's winning and `mounts` and `args`
-/// are added to the shared ones. A project's `command` replaces the shared
-/// command and the shared `args` with it, so a project can start from
-/// nothing. A preset fills in whatever neither layer set.
-pub fn resolve(shared: &AgentConfig, project: &str, own: &AgentConfig) -> Result<Agent> {
-    let own_table = format!("[projects.{project}.agent]");
+/// One agent's shared table and the project's own on top, each with the name
+/// it goes by in the config. A key the project sets replaces the shared one
+/// (`preset`, `carry`, `install`, `sessions`), except that `env` is merged
+/// with the project's winning and `mounts` and `args` are added to the shared
+/// ones. A project's `command` replaces the shared command and the shared
+/// `args` with it, so a project can start from nothing. A preset fills in
+/// whatever neither layer set.
+fn resolve(
+    (shared, shared_table): (&AgentConfig, &str),
+    (own, own_table): (&AgentConfig, &str),
+) -> Result<Agent> {
     let preset = match &own.preset {
-        Some(name) => preset(Some(name), &own_table)?,
-        None => preset(shared.preset.as_deref(), "[agent]")?,
+        Some(name) => preset(Some(name), own_table)?,
+        None => preset(shared.preset.as_deref(), shared_table)?,
     };
     let (command, mut args) = match (&own.command, &shared.command, &preset) {
-        (Some(line), _, _) => line.split(&own_table)?,
+        (Some(line), _, _) => line.split(own_table)?,
         (None, Some(line), _) => {
-            let (command, mut args) = line.split("[agent]")?;
+            let (command, mut args) = line.split(shared_table)?;
             args.extend(shared.args.iter().cloned());
             (command, args)
         }
@@ -203,8 +404,8 @@ pub fn resolve(shared: &AgentConfig, project: &str, own: &AgentConfig) -> Result
             (preset.command.clone(), args)
         }
         (None, None, None) => bail!(
-            "no agent configured: set [agent] preset = \"claude\" (or \"codex\"), or \
-             command = \"…\", in your config"
+            "{} names no program: set preset = \"claude\" (or \"codex\"), or command = \"…\", in it",
+            if own.is_empty() { shared_table } else { own_table }
         ),
     };
     args.extend(own.args.iter().cloned());
@@ -278,10 +479,11 @@ pub struct Mount {
     pub ro: bool,
 }
 
-/// The agent's mounts that exist on the host. A missing one is skipped and
-/// named: bind-mounting a missing file would create a directory in its place.
-pub fn mounts(agent: &Agent) -> Vec<Mount> {
+/// The agent's mounts that exist on the host, and the paths of those that do
+/// not: bind-mounting a missing file would create a directory in its place.
+pub fn mounts(agent: &Agent) -> (Vec<Mount>, Vec<PathBuf>) {
     let mut out = Vec::new();
+    let mut missing = Vec::new();
     for spec in &agent.mounts {
         let (path, ro) = match spec.strip_suffix(":ro") {
             Some(p) => (p, true),
@@ -289,15 +491,14 @@ pub fn mounts(agent: &Agent) -> Vec<Mount> {
         };
         let host = expand_tilde(path);
         if !host.exists() {
-            ui::note(format!(
-                "agent mount {} does not exist on this host; skipped",
-                host.display()
-            ));
+            missing.push(host);
             continue;
         }
         // The container path is where the user said the file lives; only the
         // host source is resolved, so a symlinked dotfile stays at its own name.
-        let container = host.to_string_lossy().into_owned();
+        // Component by component, so one path has one spelling.
+        let container: PathBuf = host.components().collect();
+        let container = container.to_string_lossy().into_owned();
         let host = host.canonicalize().unwrap_or(host);
         out.push(Mount {
             container,
@@ -305,7 +506,7 @@ pub fn mounts(agent: &Agent) -> Vec<Mount> {
             ro,
         });
     }
-    out
+    (out, missing)
 }
 
 pub fn carry_dir(paths: &Paths) -> PathBuf {
@@ -462,6 +663,11 @@ mod layer_tests {
 
     fn config(text: &str) -> AgentConfig {
         toml::from_str(text).unwrap()
+    }
+
+    fn resolve(shared: &AgentConfig, project: &str, own: &AgentConfig) -> Result<Agent> {
+        let table = format!("[projects.{project}.agent]");
+        super::resolve((shared, "[agent]"), (own, &table))
     }
 
     #[test]

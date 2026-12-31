@@ -2,10 +2,13 @@
 //! dynamic half (project and task names) is `rickyard complete`.
 
 use anyhow::Result;
+use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use std::path::PathBuf;
 
-use crate::{cmd, config, resolve, ui::BIN};
+use crate::config::{self, Paths};
+use crate::ui::{self, BIN};
+use crate::{agent, cmd, resolve};
 
 #[derive(Parser)]
 #[command(
@@ -45,7 +48,8 @@ pub enum Verb {
     Test(RawArgs),
     /// Open a shell, or run a command, in the task: its app container when it has one
     Sh(RawArgs),
-    /// Start the configured coding agent in the task, where the toolchain is
+    /// Start your default coding agent in the task, where the toolchain is; `rickyard <name>` starts
+    /// the one configured under that name
     Agent(RawArgs),
     /// Copy a file (or stdin) to the terminal clipboard over OSC 52
     Copy(CopyArgs),
@@ -332,12 +336,23 @@ pub struct WorkerArgs {
 
 pub fn run() -> Result<()> {
     let raw: Vec<String> = std::env::args().collect();
-    let cli = Cli::parse();
-    let paths = config::load()?;
-    let ctx = resolve::Ctx {
-        root: paths.root.clone(),
-        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // not one of rickyard's own commands: it may be one of your agents
+        Err(e) => match raw.get(1) {
+            Some(word) if e.kind() == ErrorKind::InvalidSubcommand && !is_command(word) => {
+                return start_agent(word, raw.get(2..).unwrap_or_default(), e)
+            }
+            _ => e.exit(),
+        },
     };
+    let paths = config::load()?;
+    let ctx = context(&paths);
+    match raw.get(1) {
+        // `agent` knows whether the agent it hides is the one it starts
+        Some(word) if word != "agent" => note_hidden(&paths, word),
+        _ => {}
+    }
     // Raw verbs see their line as typed: clap would swallow the `--` that
     // separates names from a command, and that separator is significant.
     let rest = || raw.get(2..).map(|s| s.to_vec()).unwrap_or_default();
@@ -352,7 +367,7 @@ pub fn run() -> Result<()> {
         Verb::Logs(_) => cmd::logs::run(&paths, &ctx, &rest()),
         Verb::Test(_) => cmd::test::run(&paths, &ctx, &rest()),
         Verb::Sh(_) => cmd::sh::run(&paths, &ctx, &rest()),
-        Verb::Agent(_) => cmd::agent::run(&paths, &ctx, &rest()),
+        Verb::Agent(_) => cmd::agent::run(&paths, &ctx, None, &rest()),
         Verb::Copy(args) => cmd::copy::run(args),
         Verb::Reap(args) => cmd::reap::run(&paths, args),
         Verb::Unreap(args) => cmd::unreap::run(&paths, &ctx, args),
@@ -367,6 +382,110 @@ pub fn run() -> Result<()> {
         Verb::Complete(args) => cmd::complete::run(&paths, &ctx, args),
         Verb::Worker(args) => cmd::worker::run(&paths, &ctx, args),
     }
+}
+
+fn context(paths: &Paths) -> resolve::Ctx {
+    resolve::Ctx {
+        root: paths.root.clone(),
+        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    }
+}
+
+/// `agent/<name>` is an agent whatever its name; a command of rickyard's own
+/// wins over a bare one.
+const AGENT_PREFIX: &str = "agent/";
+
+/// Is this word one of rickyard's own commands?
+fn is_command(word: &str) -> bool {
+    word == "help" || Cli::command().find_subcommand(word).is_some()
+}
+
+/// What to type to start the agent of this name.
+pub fn agent_word(name: &str) -> String {
+    // a name that itself starts like the prefix would lose that part
+    if is_command(name) || name.starts_with(AGENT_PREFIX) {
+        format!("{AGENT_PREFIX}{name}")
+    } else {
+        name.to_string()
+    }
+}
+
+/// The agent a command word names, if one of that name is configured for any
+/// project.
+fn agent_named<'a>(paths: &Paths, word: &'a str) -> Option<&'a str> {
+    let name = match word.strip_prefix(AGENT_PREFIX) {
+        Some(name) => name,
+        None if is_command(word) => return None,
+        None => word,
+    };
+    agent::names(paths).contains_key(name).then_some(name)
+}
+
+/// Is this word a command that starts an agent?
+pub fn is_agent(paths: &Paths, word: &str) -> bool {
+    word == "agent" || agent_named(paths, word).is_some()
+}
+
+/// Every command that starts an agent by name, for `complete`. One named
+/// after its command, not by the user, is left out where a command of
+/// rickyard's own has the name: `agent` is how that one is started.
+pub fn agent_words(paths: &Paths) -> Vec<String> {
+    agent::names(paths)
+        .into_iter()
+        .filter(|(name, chosen)| *chosen || !is_command(name))
+        .map(|(name, _)| agent_word(&name))
+        .collect()
+}
+
+/// A command of rickyard's own ran and an agent has the same name: say how
+/// that one is started. Only for a name the user chose.
+pub fn note_hidden(paths: &Paths, word: &str) {
+    if is_command(word) && agent::names(paths).get(word) == Some(&true) {
+        ui::note(format!(
+            "`{word}` is {BIN}'s own command; your agent of that name is `{BIN} {}`",
+            agent_word(word)
+        ));
+    }
+}
+
+/// `<name> [<project>] [<task>] [-- args]`, for a word that is no command of
+/// rickyard's own. `unknown` is what clap made of it.
+fn start_agent(word: &str, rest: &[String], unknown: clap::Error) -> Result<()> {
+    let paths = match config::load() {
+        Ok(paths) => paths,
+        Err(e) => {
+            let _ = unknown.print();
+            ui::note(format!("your config, where agents are named: {e:#}"));
+            std::process::exit(unknown.exit_code());
+        }
+    };
+    if let Some(name) = agent_named(&paths, word) {
+        return cmd::agent::run(&paths, &context(&paths), Some(name), rest);
+    }
+    let name = word.strip_prefix(AGENT_PREFIX).unwrap_or(word);
+    if agent::PRESETS.contains(&name) {
+        eprintln!(
+            "error: {name} is not one of your agents\n\n\
+             To add it, put this in {}:\n\n    \
+             [agents.{name}]\n    preset = \"{name}\"",
+            paths.config_file.display()
+        );
+        std::process::exit(unknown.exit_code());
+    }
+    // clap's own error, with your agents among the commands it may suggest
+    let mut cmd = Cli::command();
+    for word in agent_words(&paths) {
+        cmd = cmd.subcommand(clap::Command::new(leak(word)));
+    }
+    match cmd.try_get_matches_from(std::env::args_os()) {
+        Err(e) => e.exit(),
+        Ok(_) => unknown.exit(),
+    }
+}
+
+/// clap keeps names for the life of the process, and so may these.
+fn leak(name: String) -> &'static str {
+    Box::leak(name.into_boxed_str())
 }
 
 /// Every user-facing verb name, from the one definition, for `complete verbs`.
@@ -401,6 +520,19 @@ pub fn print_help(verb: &str) -> Result<()> {
     let mut cmd = Cli::command();
     if let Some(sub) = cmd.find_subcommand_mut(verb) {
         sub.print_help()?;
+    }
+    Ok(())
+}
+
+/// `agent`'s help, as it reads for the agent of this name.
+pub fn print_agent_help(name: &str) -> Result<()> {
+    if let Some(sub) = Cli::command().find_subcommand("agent") {
+        sub.clone()
+            .bin_name(format!("{BIN} {}", agent_word(name)))
+            .about(leak(format!(
+                "Start {name}, one of your agents, in the task, where the toolchain is"
+            )))
+            .print_help()?;
     }
     Ok(())
 }

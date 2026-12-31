@@ -52,8 +52,8 @@
 <p>Nothing is required until you want an agent. The file is <code>~/.config/rickyard/config.toml</code> on Linux and <code>~/Library/Application Support/rickyard/config.toml</code> on macOS.</p>
 <pre><code>root = "~/src"          <span class="c"># where projects live; this is the default</span>
 
-[agent]
-preset = "claude"       <span class="c"># or "codex"</span>
+[agents.codex]          <span class="c"># `rickyard codex` starts it; the name is yours</span>
+preset = "codex"        <span class="c"># or "claude", or command = "…" for any other tool</span>
 
 [task]
 up    = true            <span class="c"># `task` also brings the stack up</span>

@@ -1,7 +1,7 @@
 //! `env [<project>] [<task>] [--json]`: what of yours enters one task, and
 //! from where. Its secrets (name, layer, source, and how its env file holds
 //! each), its carry list (name, layer, how each goes in and where), the
-//! agent (command, arguments, the names of the variables it sets, mounts)
+//! agents (command, arguments, the names of the variables each sets, mounts)
 //! and your compose files for its project. Read-only, and never a value:
 //! a source is a path or a variable's name, and a secret is read only to
 //! compare it with what the env file holds. `--json` is `format: 1`,
@@ -26,10 +26,13 @@ struct Document {
     env_file: Option<String>,
     secrets: Vec<SecretRow>,
     carry: Vec<CarryRow>,
-    /// Absent when no agent is configured for the project, or when the one
-    /// configured does not resolve (`agent_error` then says why).
+    /// The default agent. Absent when no agent is configured for the project,
+    /// or when there is no telling which is the default, or it does not
+    /// resolve (`agent_error` then says why).
     agent: Option<AgentRow>,
     agent_error: Option<String>,
+    /// Every agent configured for the project, the default included.
+    agents: Vec<NamedRow>,
     compose: Vec<String>,
 }
 
@@ -60,6 +63,17 @@ struct CarryRow {
 }
 
 #[derive(Serialize)]
+struct NamedRow {
+    name: String,
+    /// What to type to start it: `rickyard <name>`.
+    start: String,
+    default: bool,
+    /// Why it does not resolve; `settings` is then absent.
+    error: Option<String>,
+    settings: Option<AgentRow>,
+}
+
+#[derive(Clone, Serialize)]
 struct AgentRow {
     command: String,
     args: Vec<String>,
@@ -107,10 +121,32 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: EnvArgs) -> Result<()> {
             }
         })
         .collect();
-    let (agent, agent_error) = match crate::agent::configured(paths, &project) {
-        Ok(agent) => (agent, None),
+    let named = crate::agent::for_project(paths, &project);
+    let (default, mut agent_error) = match crate::agent::default_name(paths, &project, &named) {
+        Ok(default) => (default, None),
         Err(e) => (None, Some(format!("{e:#}"))),
     };
+    let agents: Vec<NamedRow> = named
+        .into_iter()
+        .map(|n| {
+            let (settings, error) = match n.agent {
+                Ok(a) => (Some(AgentRow::from(a)), None),
+                Err(e) => (None, Some(format!("{e:#}"))),
+            };
+            NamedRow {
+                start: format!("{BIN} {}", crate::cli::agent_word(&n.name)),
+                default: default.as_ref() == Some(&n.name),
+                name: n.name,
+                error,
+                settings,
+            }
+        })
+        .collect();
+    let picked = agents.iter().find(|a| a.default);
+    let agent = picked.and_then(|a| a.settings.clone());
+    if let Some(a) = picked {
+        agent_error = a.error.clone();
+    }
     let doc = Document {
         format: 1,
         project: project.clone(),
@@ -118,13 +154,9 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: EnvArgs) -> Result<()> {
         env_file: env_path.map(|p| p.to_string_lossy().into_owned()),
         secrets,
         carry,
+        agent,
         agent_error,
-        agent: agent.map(|a| AgentRow {
-            command: a.command,
-            args: a.args,
-            env: a.env.into_keys().collect(),
-            mounts: a.mounts,
-        }),
+        agents,
         compose: crate::stack::user_compose_files(paths, &project)
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
@@ -135,7 +167,21 @@ pub fn run(paths: &Paths, ctx: &Ctx, args: EnvArgs) -> Result<()> {
         return Ok(());
     }
     print(&doc, &task.label());
+    if let Some(stray) = crate::agent::stray(paths, &project) {
+        ui::note(stray);
+    }
     Ok(())
+}
+
+impl From<crate::agent::Agent> for AgentRow {
+    fn from(a: crate::agent::Agent) -> Self {
+        AgentRow {
+            command: a.command,
+            args: a.args,
+            env: a.env.into_keys().collect(),
+            mounts: a.mounts,
+        }
+    }
 }
 
 fn print(doc: &Document, label: &str) {
@@ -206,11 +252,25 @@ fn print(doc: &Document, label: &str) {
         }
     }
     println!();
-    println!("agent");
-    match (&doc.agent, &doc.agent_error) {
-        (None, Some(e)) => println!("    does not resolve: {e}"),
-        (None, None) => println!("    none configured"),
-        (Some(a), _) => {
+    println!("agents");
+    if doc.agents.is_empty() {
+        println!("    none configured");
+    }
+    for n in &doc.agents {
+        println!(
+            "    {}  `{}`{}",
+            n.name,
+            n.start,
+            if n.default {
+                format!(", and `{BIN} agent`: the default")
+            } else {
+                String::new()
+            }
+        );
+        if let Some(e) = &n.error {
+            println!("        does not resolve: {e}");
+        }
+        if let Some(a) = &n.settings {
             let list = |v: &[String]| {
                 if v.is_empty() {
                     "-".to_string()
@@ -218,11 +278,15 @@ fn print(doc: &Document, label: &str) {
                     v.join(" ")
                 }
             };
-            println!("    command  {}", a.command);
-            println!("    args     {}", list(&a.args));
-            println!("    env      {}", list(&a.env));
-            println!("    mounts   {}", list(&a.mounts));
+            println!("        command  {}", a.command);
+            println!("        args     {}", list(&a.args));
+            println!("        env      {}", list(&a.env));
+            println!("        mounts   {}", list(&a.mounts));
         }
+    }
+    // an error that is not one agent's own is about which is the default
+    if let (Some(e), false) = (&doc.agent_error, doc.agents.iter().any(|a| a.default)) {
+        println!("    default: {e}");
     }
     println!();
     println!("compose (yours, merged last)");

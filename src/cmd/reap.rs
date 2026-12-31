@@ -321,28 +321,32 @@ fn reap_one(paths: &Paths, row: &Row) -> Result<()> {
         unmoved(&task.dir, row).context("its stack is down, and the worktree is kept")?;
     }
     // found now, while there is still a worktree to name it by
-    let sessions = crate::history::sessions(paths, &task);
-    let shared = sessions
-        .as_ref()
-        .map(|s| crate::history::shared_with(paths, &task, s));
+    let sessions: Vec<_> = crate::history::sessions(paths, &task)
+        .into_iter()
+        .map(|dir| {
+            let shared = crate::history::shared_with(paths, &task, &dir);
+            (dir, shared)
+        })
+        .collect();
     git::run(
         &project.bare(),
         &["worktree", "remove", &task.dir.to_string_lossy()],
     )?;
     ui::note(format!("worktree {} removed", task.dir.display()));
-    match (sessions, shared) {
-        (Some(sessions), Some(Ok(Some(other)))) => ui::note(format!(
-            "agent sessions left where they are, {}: {other} keeps its sessions in the \
-             same folder",
-            sessions.display()
-        )),
-        (Some(sessions), Some(Err(e))) => ui::note(format!(
-            "agent sessions left where they are, {}: could not tell whether another task \
-             shares the folder ({e:#})",
-            sessions.display()
-        )),
-        (Some(sessions), _) => crate::history::keep(paths, &row.project, &row.task, &sessions),
-        (None, _) => {}
+    for (sessions, shared) in sessions {
+        match shared {
+            Ok(Some(other)) => ui::note(format!(
+                "agent sessions left where they are, {}: {other} keeps its sessions in the \
+                 same folder",
+                sessions.display()
+            )),
+            Err(e) => ui::note(format!(
+                "agent sessions left where they are, {}: could not tell whether another task \
+                 shares the folder ({e:#})",
+                sessions.display()
+            )),
+            Ok(None) => crate::history::keep(paths, &row.project, &row.task, &sessions),
+        }
     }
     if let Some(branch) = &row.branch {
         match row.state {

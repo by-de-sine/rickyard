@@ -29,14 +29,14 @@
 <pre><code><span class="p">$ </span>rickyard task shop fix-login --up --no-shell
 <span class="p">$ </span>rickyard sh shop fix-login -- bin/rails test &gt; test.log
 <span class="p">$ </span>rickyard sh shop fix-login -- psql &lt; dump.sql
-<span class="p">$ </span>rickyard agent shop fix-login -p "Fix the failing login test and open a pull request"</code></pre>
+<span class="p">$ </span>rickyard claude shop fix-login -p "Fix the failing login test and open a pull request"</code></pre>
 <div class="scroll"><table>
 <tr><td>Output</td><td>Progress goes to stderr with a <code>==&gt;</code> prefix. Stdout holds what a script would capture: a URL, a listing, JSON, or the summary a verb ends with. For a bare URL, ask <code>rickyard url</code>.</td></tr>
 <tr><td>Questions</td><td>Without a terminal, a question is a refusal and never a guess. <code>DEV_YES=1</code> answers every <code>[Y/n]</code>, and <code>reap</code> and <code>doctor --fix</code> also take <code>--yes</code>.</td></tr>
 <tr><td>Shells</td><td><code>task</code> stops after making the worktree unless told otherwise. A shell that only your config asked for is not opened when there is no terminal.</td></tr>
 <tr><td>Waiting</td><td><code>up --detach</code> starts the launch and returns. <code>up</code> again reattaches to watch it.</td></tr>
 <tr><td>Pipes</td><td><code>sh</code> passes stdin and stdout through, so pipes work in both directions.</td></tr>
-<tr><td>Agent options</td><td>Everything from the first option on is handed to the agent, so <code>-p</code> above is Claude Code's own flag.</td></tr>
+<tr><td>Agent options</td><td>Everything from the first option on is handed to the agent, so <code>-p</code> above is a flag of that agent's own. <code>rickyard agent</code> starts your default agent; in a script that relies on one tool's flags, call it by name.</td></tr>
 </table></div>
 
 <h2>Reading its state</h2>

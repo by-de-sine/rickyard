@@ -192,6 +192,7 @@ mod tests {
             root: dir.join("root"),
             state: dir.join("state"),
             config_dir: dir.join("config"),
+            config_file: dir.join("config/config.toml"),
             user: Default::default(),
         }
     }

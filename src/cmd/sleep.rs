@@ -7,8 +7,8 @@
 //!
 //! "Used" is the newest of three kinds of signal, all of them timestamps:
 //!
-//! - the agent: the newest file in the task's session folder (see
-//!   `[agent] sessions`). Only modification times are read, never a file.
+//! - the agents: the newest file in any one's session folder for the task
+//!   (see `sessions` in the config). Only modification times are read, never a file.
 //! - the work: the last commit, and the newest uncommitted file.
 //! - the stack: when it was last brought up.
 //!
@@ -137,12 +137,14 @@ fn newest_edit(worktree: &Path) -> Option<u64> {
 fn last_use(paths: &Paths, task: &Task) -> std::io::Result<Option<(u64, &'static str)>> {
     // an agent that is configured but does not resolve cannot say when it
     // was last used, which is not the same as "never": keep the stack
-    let agent = crate::agent::configured(paths, &task.project.name)
+    let agents = crate::agent::all(paths, &task.project.name)
         .map_err(|e| std::io::Error::other(format!("{e:#}")))?;
-    let agent = match agent.and_then(|a| crate::agent::sessions_dir(&a, &task.dir)) {
-        Some(dir) => newest_under(&dir, 3)?,
-        None => None,
-    };
+    let mut agent = None;
+    for a in &agents {
+        if let Some(dir) = crate::agent::sessions_dir(a, &task.dir) {
+            agent = agent.max(newest_under(&dir, 3)?);
+        }
+    }
     let commit = git::probe(&task.dir, &["log", "-1", "--format=%ct"])
         .and_then(|t| t.trim().parse::<u64>().ok());
     let edit = newest_edit(&task.dir);
