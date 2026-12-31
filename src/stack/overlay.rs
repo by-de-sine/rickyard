@@ -276,13 +276,20 @@ pub fn missing(p: &Prepared, paths: &Paths, agent: &Agent) -> Vec<String> {
     mounts
         .into_iter()
         .chain(sessions(p, agent))
-        .map(|m| m.container)
-        .filter(|container| {
-            // the end of a line `volume_line` wrote, whichever mode won
-            !["", ":ro"].iter().any(|mode| {
-                volume_line(&format!(":{}{mode}", container))
+        .filter(|m| {
+            // the end of a line `volume_line` wrote; one that is writable
+            // does for an agent that asked for `:ro`, not the other way round
+            let modes: &[&str] = if m.ro { &["", ":ro"] } else { &[""] };
+            !modes.iter().any(|mode| {
+                volume_line(&format!(":{}{mode}", m.container))
                     .is_ok_and(|line| text.contains(line.trim_start_matches(['-', ' ', '"'])))
             })
+        })
+        .map(|m| match m.ro {
+            false if text.contains(&format!(":{}:ro", m.container)) => {
+                format!("{} writable", m.container)
+            }
+            _ => m.container,
         })
         .collect()
 }

@@ -1200,8 +1200,8 @@ fn complete_offers_agents_as_commands_that_take_what_agent_takes() {
          [projects.alpha.agents.local]\ncommand = \"l\"\n",
     );
     let complete = |args: &[&str]| {
-        let out = f.cmd().arg("complete").args(args).output().unwrap();
-        String::from_utf8_lossy(&out.stdout).into_owned()
+        let out = f.cmd().arg("complete").args(args).assert().success();
+        String::from_utf8_lossy(&out.get_output().stdout).into_owned()
     };
     for args in [&["verbs"][..], &["line", "1", "wi"]] {
         let out = complete(args);

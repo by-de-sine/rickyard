@@ -402,7 +402,8 @@ fn is_command(word: &str) -> bool {
 
 /// What to type to start the agent of this name.
 pub fn agent_word(name: &str) -> String {
-    if is_command(name) {
+    // a name that itself starts like the prefix would lose that part
+    if is_command(name) || name.starts_with(AGENT_PREFIX) {
         format!("{AGENT_PREFIX}{name}")
     } else {
         name.to_string()

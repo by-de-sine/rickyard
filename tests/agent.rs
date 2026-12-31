@@ -412,6 +412,20 @@ fn a_command_of_rickyards_own_wins_and_says_how_to_start_the_agent() {
         .assert()
         .success()
         .stdout(contains("fake-agent 1.0.0 args=[--x]"));
+    // a name that starts like that itself is not taken for another agent's
+    f.write_config(
+        "[agents.one]\ncommand = \"false\"\n[agents.\"agent/one\"]\ncommand = \"fake-agent\"\n",
+    );
+    f.cmd()
+        .args(["complete", "verbs"])
+        .assert()
+        .success()
+        .stdout(contains("\nagent/agent/one\n").and(contains("\nagent/one\n").not()));
+    f.cmd()
+        .args(["agent/agent/one", "alpha", "t1"])
+        .assert()
+        .success()
+        .stdout(contains("fake-agent 1.0.0"));
     // a name taken from an [agent] block's command was nobody's choice, and
     // `agent` starts it: nothing is said
     f.write_config("[agent]\ncommand = \"sh -c 'echo wrapped'\"\n");
@@ -497,4 +511,13 @@ fn a_stack_brought_up_before_an_agent_was_added_says_so() {
         .assert()
         .success()
         .stderr(contains(hint).not());
+    // mounted read-only is not enough for an agent that writes there
+    f.write_config(&format!(
+        "{one}[agents.two]\ncommand = \"two-cli\"\nmounts = [\"~/.two\"]\n"
+    ));
+    f.cmd()
+        .args(["two", "alpha", "t1"])
+        .assert()
+        .success()
+        .stderr(contains(hint).and(contains(".two writable, which")));
 }
